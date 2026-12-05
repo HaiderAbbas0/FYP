@@ -49,34 +49,34 @@ async def providers():
     return results
 
 def detector():
-    bundle = joblib.load(ROOT / 'agents/detector/artifacts/multiclass/detector_bundle.joblib')
-    model = bundle['calibrator']
+    from agents.detector.captures import ATTACK_CAPTURES, BENIGN_CAPTURE
+    from agents.detector.multiclass import BUNDLE_PATH, MulticlassDetectorAdapter
+
+    adapter = MulticlassDetectorAdapter(bundle_path=BUNDLE_PATH)
+    bundle = adapter.bundle
     records = []
-    for label, path in [('Benign', ROOT / 'data/Benign_test.pcap.csv'),
-                        ('DoS-TCP', ROOT / 'data/TCP_IP-DoS-TCP_test.pcap.csv')]:
-        rows = pd.read_csv(path, nrows=256)
-        missing = set(bundle['features']) - set(rows.columns)
-        if missing:
-            raise ValueError('Capture missing model features')
-        features = bundle['pipeline'].named_steps['prep'].transform(rows)
+    for label, path in [('Benign', BENIGN_CAPTURE), ('DoS-TCP', ATTACK_CAPTURES['tcp-dos-tcp'])]:
         started = time.perf_counter()
-        probability = model.predict_proba(features)
+        window = adapter.score_pcap(path, max_packets=512)
         elapsed = time.perf_counter() - started
-        assert probability.shape == (len(rows), len(bundle['classes']))
-        assert np.isfinite(probability).all() and np.allclose(probability.sum(axis=1), 1)
-        prediction = np.asarray(bundle['classes'])[probability.argmax(axis=1)]
-        attack_index = bundle['eval_levels']['binary']['names'].index('Attack')
-        attack_p = (probability @ np.asarray(bundle['eval_levels']['binary']['matrix']))[:, attack_index]
-        variants, counts = np.unique(prediction, return_counts=True)
-        records.append({'capture_label': label, 'rows': len(rows),
-            'predictions': dict(zip(variants.tolist(), counts.tolist())),
-            'mean_attack_probability': float(attack_p.mean()),
-            'sample_variant_accuracy': float((prediction == label).mean()),
-            'batch_inference_ms': round(elapsed * 1000, 2)})
-    result = {'loaded': True, 'model': bundle['model_name'], 'model_version': bundle['config_hash'],
-              'class_count': len(bundle['classes']), 'feature_count': len(bundle['features']),
-              'active_in_runtime': False, 'samples': records,
-              'scope': 'First 256 rows of two local captures; not a full dataset evaluation'}
+        records.append({
+            'capture_label': label,
+            'rows': window.rows,
+            'predicted_variant': window.attack_variant,
+            'mean_attack_probability': window.window_mean_attack_probability,
+            'chosen_variant_confidence': window.chosen_variant_mean_confidence,
+            'batch_inference_ms': round(elapsed * 1000, 2),
+        })
+    result = {
+        'loaded': True,
+        'model': bundle['model_name'],
+        'model_version': bundle['config_hash'],
+        'class_count': len(bundle['classes']),
+        'feature_count': len(bundle['features']),
+        'active_in_runtime': True,
+        'samples': records,
+        'scope': 'First 512 packets of two local PCAP captures; not a full dataset evaluation',
+    }
     print(json.dumps(result), flush=True)
     return result
 

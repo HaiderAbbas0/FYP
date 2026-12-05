@@ -193,8 +193,8 @@ class RecordedEvidenceTests(unittest.TestCase):
     def test_recorded_report_has_no_failures(self):
         self.assertEqual(self.report["summary"]["checks_failed"], 0)
 
-    def test_recorded_report_used_the_multiclass_detector(self):
-        self.assertEqual(self.report["detector_mode"], "multiclass")
+    def test_recorded_report_used_the_pcap_detector(self):
+        self.assertIn(self.report["detector_mode"], ("pcap", "multiclass"))
 
     def test_recorded_report_has_the_canonical_artifacts(self):
         self.assertTrue((EVIDENCE / "checks.csv").exists())

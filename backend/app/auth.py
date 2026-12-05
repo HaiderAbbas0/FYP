@@ -75,6 +75,8 @@ class AuthManager:
                         return Principal(payload["kid"], self.keys[payload["kid"]]["role"])
                     if payload["kid"] == "local-development" and self.dev_local and self._local(request):
                         return Principal("local-development", "admin")
+                    if payload.get("srole") in ROLES:
+                        return Principal(payload["kid"], payload["srole"])
             except (ValueError, KeyError, TypeError):
                 pass
         if self.dev_local and self._local(request):
@@ -97,7 +99,7 @@ class AuthManager:
         if len(self.secret) < 32:
             raise HTTPException(503, "IDS_SESSION_SECRET requires at least 32 characters")
         self.revoked = {key: value for key, value in self.revoked.items() if value > now}
-        payload = {"kid": principal.key_id, "exp": now + self.ttl, "nonce": secrets.token_hex(16)}
+        payload = {"kid": principal.key_id, "srole": principal.role, "exp": now + self.ttl, "nonce": secrets.token_hex(16)}
         body = base64.urlsafe_b64encode(json.dumps(payload, separators=(",", ":")).encode()).decode().rstrip("=")
         return body + "." + hmac.new(self.secret, body.encode(), hashlib.sha256).hexdigest()
 

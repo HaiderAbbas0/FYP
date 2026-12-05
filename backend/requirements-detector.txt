@@ -1,3 +1,4 @@
-# Optional dependency for loading/testing the staged multiclass bundle.
-# Install after requirements.txt. This does not activate the model in runtime.
+# Dependencies for loading/running the PCAP joblib bundle in Detector_Run_2.
+# Install after requirements.txt.
+dpkt>=1.9.8
 lightgbm==4.6.0

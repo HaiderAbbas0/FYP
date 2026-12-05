@@ -31,13 +31,35 @@ export default defineConfig(({ mode }) => {
     },
     server: {
       host: process.env.FIGMA_DEV_SERVER_HOST || '0.0.0.0',
-      port: parseInt(process.env.PORT || '8443'),
+      port: parseInt(process.env.PORT || '5178'),
       strictPort: true,
-      watch: { ignored: ['**/.figma/**'] },
+      watch: {
+        ignored: ['**/.figma/**', '**/backend/**', '**/data/**', '**/agents/**', '**/docs/**'],
+      },
+      proxy: {
+        '/api': {
+          target: 'http://127.0.0.1:8099',
+          changeOrigin: true,
+        },
+        '/gateway': {
+          target: 'http://127.0.0.1:8099',
+          changeOrigin: true,
+        },
+      },
     },
     preview: {
       host: process.env.FIGMA_DEV_SERVER_HOST || '0.0.0.0',
-      port: parseInt(process.env.PORT || '8443'),
+      port: parseInt(process.env.PORT || '5178'),
+      proxy: {
+        '/api': {
+          target: 'http://127.0.0.1:8099',
+          changeOrigin: true,
+        },
+        '/gateway': {
+          target: 'http://127.0.0.1:8099',
+          changeOrigin: true,
+        },
+      },
     },
   }
 })

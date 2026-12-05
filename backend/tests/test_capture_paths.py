@@ -1,21 +1,20 @@
-"""Every capture path the runtime resolves must exist on disk.
+"""Every PCAP capture path the runtime resolves must exist on disk.
 
-Regression guard. On 12 Oct 2026 the dataset was flattened from `data/detector/`
-into `data/`, which silently broke `agents/detector/agent.py` - the legacy
-fallback raised FileNotFoundError on every replay while the default multiclass
-path kept working, so nothing else noticed. The paths are asserted directly so
-the next relocation fails loudly instead.
+Regression guard ensuring `agents/detector/captures.py`, `agents/detector/agent.py`,
+and `backend/app/incidents.py` resolve to valid `.pcap` files under `data/pcap_test/`.
 
 Run from `backend/` with `.venv/Scripts/python -m unittest discover -s tests`.
 """
+import os
 import unittest
+from unittest.mock import patch
 
 from agents.detector import captures as caps
 from agents.detector.agent import ATTACK_CAPTURE, BENIGN_CAPTURE
 
 
 class CapturePathTests(unittest.TestCase):
-    def test_legacy_detector_captures_exist(self):
+    def test_detector_captures_exist(self):
         self.assertTrue(BENIGN_CAPTURE.exists(), f"missing benign capture: {BENIGN_CAPTURE}")
         self.assertTrue(ATTACK_CAPTURE.exists(), f"missing attack capture: {ATTACK_CAPTURE}")
 
@@ -28,39 +27,40 @@ class CapturePathTests(unittest.TestCase):
         self.assertEqual(caps.BENIGN_CAPTURE, BENIGN_CAPTURE)
 
     def test_no_path_still_points_at_the_removed_detector_folder(self):
-        """`data/detector/` was removed on 12 Oct 2026."""
-        stale = [p for p in (ATTACK_CAPTURE, BENIGN_CAPTURE, *caps.ATTACK_CAPTURES.values())
-                 if "detector" in p.parts]
+        """`data/detector/` was removed; captures now live under `data/pcap_test/`."""
+        stale = [
+            p
+            for p in (ATTACK_CAPTURE, BENIGN_CAPTURE, *caps.ATTACK_CAPTURES.values())
+            if "detector" in p.parts
+        ]
         self.assertEqual(stale, [], f"stale data/detector path(s): {stale}")
 
     def test_multiclass_sample_captures_exist(self):
         from agents.detector.multiclass import SAMPLE_CAPTURES
+
         for key, path in SAMPLE_CAPTURES.items():
             with self.subTest(capture=key):
                 self.assertTrue(path.exists(), f"SAMPLE_CAPTURES[{key!r}] -> {path}")
 
 
-class LegacyFallbackTests(unittest.TestCase):
-    """The fallback is a real fallback: it must actually produce a timeline."""
+class PcapReplayTests(unittest.TestCase):
+    """PCAP scenario replay must produce scored windows and a triggering incident."""
 
-    def test_legacy_replay_still_works(self):
-        import os
-        from unittest.mock import patch
+    def test_pcap_replay_works_for_core_scenarios(self):
         from app.incidents import build_event, replay_scenario
-        with patch.dict(os.environ, {"IDS_DETECTOR": "legacy"}):
-            for key in ("low", "medium", "high"):
-                with self.subTest(scenario=key):
-                    windows, trigger = replay_scenario(key)
-                    self.assertTrue(windows)
-                    self.assertIsNotNone(trigger, f"{key} produced no detection window")
-                    event = build_event(key, trigger)
-                    self.assertTrue(0.0 <= event.confidence <= 1.0)
 
-    def test_both_detector_modes_produce_a_detection(self):
-        import os
-        from unittest.mock import patch
+        for key in ("low", "medium", "high"):
+            with self.subTest(scenario=key):
+                windows, trigger = replay_scenario(key)
+                self.assertTrue(windows)
+                self.assertIsNotNone(trigger, f"{key} produced no detection window")
+                event = build_event(key, trigger)
+                self.assertTrue(0.0 <= event.confidence <= 1.0)
+
+    def test_both_pcap_and_multiclass_modes_produce_a_detection(self):
         from app.incidents import replay_scenario
-        for mode in ("legacy", "multiclass"):
+
+        for mode in ("pcap", "multiclass"):
             with self.subTest(mode=mode):
                 with patch.dict(os.environ, {"IDS_DETECTOR": mode}):
                     windows, trigger = replay_scenario("low")

@@ -1,9 +1,9 @@
 """Export real detector output for the frontend's Local mode.
 
-Local mode must not invent detection numbers. This script runs the actual
-RandomForest over the actual CICIoMT2024 capture windows and writes the scored
-timelines to `src/data/replays.json`, so the offline replay shows recorded model
-output rather than plausible-looking constants.
+Local mode must not invent detection numbers. This script runs the trained
+PCAP joblib bundle (`Detector_Run_2`) over the actual `data/pcap_test/` captures
+and writes the scored timelines to `src/data/replays.json`, so the offline replay
+shows recorded model output rather than plausible-looking constants.
 
 Re-run whenever the model, the captures or a ReplayProfile changes:
 
@@ -82,8 +82,8 @@ def main() -> None:
     det = get_detector()
     payload = {
         "generated_note": (
-            "Real RandomForestClassifier output over CICIoMT2024 capture windows. "
-            "Regenerate with backend/export_replays.py."
+            "Real PCAP joblib bundle (Detector_Run_2, Decision Tree) output over "
+            "data/pcap_test capture windows. Regenerate with backend/export_replays.py."
         ),
         "model": det.info(),
         "scenarios": {},
@@ -160,7 +160,7 @@ def main() -> None:
         }
 
     stub.shutdown()
-    OUT.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    OUT.write_text(json.dumps(payload, indent=2, allow_nan=False), encoding="utf-8")
     print(f"wrote {OUT} ({OUT.stat().st_size // 1024} KB)")
     for k, v in payload["scenarios"].items():
         print(f"  {k}: trigger w{v['trigger_index']} conf {v['confidence']} "

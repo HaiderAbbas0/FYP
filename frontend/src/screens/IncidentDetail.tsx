@@ -1,11 +1,11 @@
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import { AreaChart, Area, XAxis, YAxis, CartesianGrid, ReferenceLine, ResponsiveContainer, Tooltip } from "recharts";
 import type { Screen } from "../types";
-import { submitResponse } from "../api/apiService";
+import { submitResponse, getIncidents, type Incident } from "../api/apiService";
 import ConfirmDialog from "../components/ConfirmDialog";
 import { severityTone } from "../components/severity";
 import { AXIS, GRID, ChartTooltip } from "../components/chart";
-import { incidents } from "../data/mock";
+import { incidents as seedIncidents } from "../data/mock";
 
 interface Props {
   tab: "overview" | "safereuse" | "response";
@@ -369,7 +369,19 @@ function ResponseTab({ inc }: { inc: any }) {
 }
 
 export default function IncidentDetail({ tab, onNavigate, onTabChange }: Props) {
-  const inc = incidents[0];
+  const [inc, setInc] = useState<Incident>(seedIncidents[0]);
+
+  useEffect(() => {
+    let active = true;
+    const selectedId = sessionStorage.getItem("medisoc_selected_incident_id");
+    getIncidents().then((res) => {
+      if (!active || !res.data?.items?.length) return;
+      const found = res.data.items.find((i) => i.id === selectedId) ?? res.data.items[0];
+      setInc(found);
+    });
+    return () => { active = false; };
+  }, []);
+
   const sv = severityTone(inc.criticality);
 
   return (

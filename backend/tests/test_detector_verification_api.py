@@ -172,14 +172,14 @@ class StatusAssignmentTests(unittest.TestCase):
 
 
 class RecordedEvidenceTests(unittest.TestCase):
-    """Against the evaluation actually committed in this repository."""
+    """Against the Detector_Run_2 held-out evaluation committed in this repository."""
 
     def setUp(self):
         self.result = V.evaluate_verification()
 
     def test_recorded_evidence_is_found(self):
         self.assertTrue(self.result["evidence_present"])
-        self.assertGreater(self.result["rows_scored"], 100000)
+        self.assertGreater(self.result["rows_scored"], 1000000)
 
     def test_declared_exceeds_verified(self):
         s = self.result["summary"]
@@ -189,23 +189,22 @@ class RecordedEvidenceTests(unittest.TestCase):
     def test_benign_is_verified(self):
         self.assertEqual(self.result["classes"]["Benign"]["status"], V.STATUS_VERIFIED)
 
+    def test_long_horizon_resolved_classes_are_verified(self):
+        for label in ("DoS-SYN", "DoS-TCP", "DoS-UDP", "DDoS-SYN", "DDoS-TCP", "DDoS-UDP", "MQTT-DoS-Connect", "MQTT-DDoS-Connect"):
+            with self.subTest(label=label):
+                self.assertEqual(self.result["classes"][label]["status"], V.STATUS_VERIFIED)
+
     def test_measured_dos_ddos_confusion_is_reported(self):
-        for label in ("DoS-TCP", "MQTT-DoS-Publish", "MQTT-DDoS-Publish"):
+        for label in ("DoS-ICMP", "DDoS-ICMP", "MQTT-DoS-Publish", "MQTT-DDoS-Publish"):
             with self.subTest(label=label):
                 self.assertEqual(self.result["classes"][label]["status"], V.STATUS_NOT_SEPARABLE)
 
     def test_every_declared_class_is_now_evaluated(self):
-        """All 13 classes have a local test capture, so none is unevaluated."""
+        """All 13 classes have held-out test metrics, so none is unevaluated."""
         self.assertEqual(self.result["summary"]["unevaluated"], 0)
         for label in V.VARIANT_CLASSES:
             with self.subTest(label=label):
                 self.assertNotEqual(self.result["classes"][label]["status"], V.STATUS_UNEVALUATED)
-
-    def test_measured_inseparability_covers_the_udp_and_icmp_pairs(self):
-        """The wider dataset showed the confusion is not limited to TCP."""
-        for label in ("DoS-UDP", "DDoS-UDP", "DoS-ICMP", "DDoS-ICMP"):
-            with self.subTest(label=label):
-                self.assertEqual(self.result["classes"][label]["status"], V.STATUS_NOT_SEPARABLE)
 
 
 class ApiShapeTests(unittest.TestCase):

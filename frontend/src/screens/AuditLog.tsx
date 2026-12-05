@@ -1,7 +1,8 @@
-import React from "react";
+import React, { useState, useEffect } from "react";
 import type { Screen } from "../types";
 import { useAuth } from "../auth/AuthContext";
 import { outcomeTone } from "../components/severity";
+import { getAuditLog, type AuditEvent } from "../api/apiService";
 
 interface Props { onNavigate: (s: Screen) => void; }
 
@@ -15,6 +16,30 @@ const MOCK_AUDIT = [
 
 export default function AuditLog({ onNavigate }: Props) {
   const { user } = useAuth();
+  const [auditList, setAuditList] = useState<AuditEvent[]>([]);
+  const [loadedFromApi, setLoadedFromApi] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    getAuditLog().then((res) => {
+      if (active && res.data) {
+        setAuditList(res.data);
+        setLoadedFromApi(true);
+      }
+    });
+    return () => { active = false; };
+  }, []);
+
+  function handleExportLog() {
+    const rows = auditList.length > 0 ? auditList : [];
+    const blob = new Blob([JSON.stringify(rows, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `medisoc-audit-log-${Date.now()}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
 
   // Mirrors the route guard in App.tsx. The backend requires the `admin` role
   // for /api/audit; the frontend name for that tier is `super_admin`. Comparing
@@ -50,7 +75,7 @@ export default function AuditLog({ onNavigate }: Props) {
             <h1 className="page-title">Audit Log</h1>
             <p className="page-sub">Immutable record of system and user actions.</p>
           </div>
-          <button type="button" className="btn btn-secondary btn-sm">Export Log</button>
+          <button type="button" onClick={handleExportLog} className="btn btn-secondary btn-sm">Export Log</button>
         </div>
 
         <div className="alert-info mb-5 flex items-start gap-2.5 text-[13px]">
@@ -59,7 +84,7 @@ export default function AuditLog({ onNavigate }: Props) {
             <path d="M7 4.5v3M7 9v.5" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
           </svg>
           <span>
-            <strong className="font-semibold">DEMONSTRATION LOG</strong> — This is an in-memory mock log for the frontend prototype. It is not persistent.
+            <strong className="font-semibold">{loadedFromApi ? "BACKEND AUDIT STREAM" : "DEMONSTRATION LOG"}</strong> — {loadedFromApi ? "Synchronized from the FastAPI SQLite audit ledger (/api/audit)." : "Fallback audit view when backend is unreachable."}
           </span>
         </div>
 
@@ -76,7 +101,17 @@ export default function AuditLog({ onNavigate }: Props) {
               </tr>
             </thead>
             <tbody>
-              {MOCK_AUDIT.map((a) => {
+              {(auditList.length > 0
+                ? auditList.map((e) => ({
+                    id: e.id,
+                    time: e.timestamp,
+                    actor: e.actor,
+                    action: e.action,
+                    target: e.target,
+                    status: e.severity === "critical" ? "FAILED" : e.severity === "warning" ? "PARTIAL" : "SUCCESS",
+                  }))
+                : MOCK_AUDIT
+              ).map((a) => {
                 const tone = outcomeTone(a.status);
                 return (
                   <tr key={a.id}>

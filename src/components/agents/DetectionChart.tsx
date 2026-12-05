@@ -35,7 +35,7 @@ export default function DetectionChart({
   }));
 
   const trigger = windows.find((w) => w.is_detection);
-  const rows = windows[0]?.rows ?? 40;
+  const rows = windows[0]?.rows ?? 500;
   // keep the x-axis at full width from the start so the series grows into it
   const domain: [number, number] = [0, Math.max(1, expected - 1)];
 
@@ -44,10 +44,10 @@ export default function DetectionChart({
       <div className="flex items-baseline justify-between mb-1 gap-4 flex-wrap">
         <div>
           <div className="mono text-[11px] uppercase tracking-wider text-[#4A5249]">
-            Live detection · RandomForest over CICIoMT2024 capture windows
+            Live detection · PCAP joblib bundle over CICIoMT2024 captures
           </div>
           <div className="text-[13px] text-[#8A918A] mt-0.5">
-            {rows} flows scored per {windows[0] ? "2.0" : "2.0"}s window · bars = flows classified TCP_Flood ·
+            {rows} packets scored per window · bars = packets classified attack ·
             line = mean attack probability
           </div>
         </div>
@@ -91,7 +91,7 @@ export default function DetectionChart({
                 formatter={(value, name) => {
                   const n = Number(value ?? 0);
                   if (name === "p") return [n.toFixed(4), "mean attack probability"];
-                  return [n, name === "attack" ? "flows classified TCP_Flood" : "flows classified benign"];
+                  return [n, name === "attack" ? "packets classified attack" : "packets classified benign"];
                 }}
               />
               {/* A numeric XAxis gives Recharts no band to size bars from, so

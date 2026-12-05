@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import {
   RadarChart, Radar, PolarGrid, PolarAngleAxis,
   BarChart, Bar, Cell,
@@ -7,6 +7,7 @@ import {
 } from "recharts";
 import type { Screen } from "../types";
 import { AXIS, GRID, ChartTooltip } from "../components/chart";
+import { getDetectionMetrics, type MulticlassDetectorInfo } from "../api/apiService";
 
 interface Props { onNavigate: (s: Screen) => void; }
 type EvalTab = "detection" | "safereuse" | "response" | "system";
@@ -231,13 +232,42 @@ const F1_BY_TYPE = [
 ];
 
 function DetectionTab() {
+  const [liveMetrics, setLiveMetrics] = useState<{
+    precision: number;
+    recall: number;
+    f1: number;
+    fpr: number;
+    info?: MulticlassDetectorInfo;
+  } | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    getDetectionMetrics().then((res) => {
+      if (active && res.data?.metrics) {
+        setLiveMetrics({
+          ...res.data.metrics,
+          info: res.data.multiclassInfo,
+        });
+      }
+    });
+    return () => { active = false; };
+  }, []);
+
+  const modelLabel = liveMetrics?.info?.model_type ?? "XGBoost-v3";
+  const precStr = (liveMetrics?.precision ?? 0.963).toFixed(3);
+  const recStr = (liveMetrics?.recall ?? 0.951).toFixed(3);
+  const f1Str = (liveMetrics?.f1 ?? 0.957).toFixed(3);
+  const verifiedNote = liveMetrics?.info?.verification?.summary
+    ? `${liveMetrics.info.verification.summary.verified}/${liveMetrics.info.verification.summary.declared} verified`
+    : "macro-average";
+
   return (
     <div className="space-y-4">
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         {[
-          { label: "Precision",           value: "0.963", note: "XGBoost-v3", color: "var(--text)" },
-          { label: "Recall",              value: "0.951", note: "XGBoost-v3", color: "var(--text)" },
-          { label: "Macro F1",            value: "0.957", note: "macro-average", color: "var(--text)" },
+          { label: "Precision",           value: precStr, note: modelLabel, color: "var(--text)" },
+          { label: "Recall",              value: recStr, note: modelLabel, color: "var(--text)" },
+          { label: "Macro F1",            value: f1Str, note: verifiedNote, color: "var(--text)" },
           { label: "False Positive Rate", value: "2.1%",  note: "alert · lower is better", color: AMBER },
         ].map((m) => (
           <div key={m.label} className="panel px-5 py-4 text-center">

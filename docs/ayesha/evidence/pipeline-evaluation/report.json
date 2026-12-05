@@ -1,6 +1,6 @@
 {
-  "generated": "2026-10-12T19:32:27",
-  "detector_mode": "multiclass",
+  "generated": "2026-12-06T02:55:16",
+  "detector_mode": "pcap",
   "policy_version": "policy-v2",
   "summary": {
     "checks_total": 140,
@@ -10,6 +10,7 @@
   },
   "coverage": {
     "variants_exercised": [
+      "DDoS-TCP",
       "DoS-TCP",
       "MQTT-DoS-Connect",
       "MQTT-DoS-Publish"
@@ -20,6 +21,7 @@
       "session"
     ],
     "classes_with_local_captures": [
+      "DDoS-TCP",
       "DoS-TCP",
       "MQTT-DoS-Connect",
       "MQTT-DoS-Publish"
@@ -28,20 +30,20 @@
   },
   "class_verification": {
     "declared": 13,
-    "verified": 4,
+    "verified": 9,
     "unevaluated": 0,
-    "not_separable": 9
+    "not_separable": 4
   },
   "scenarios": [
     {
       "scenario": "low",
-      "windows": 12,
-      "attack_capture": "tcp-dos",
+      "windows": 8,
+      "attack_capture": "tcp-dos-tcp",
       "capture_present": true,
       "variant": "DoS-TCP",
       "family": "DoS",
       "subtype": "TCP",
-      "confidence": 0.9,
+      "confidence": 0.9779,
       "confidence_kind": "calibrated",
       "anomaly_score": 1.0,
       "connection_fanout": 0,
@@ -51,8 +53,8 @@
         "criticality": "Low"
       },
       "shape": "bandwidth",
-      "traffic_summary": "Flow rate is 10.72x the benign baseline with mean packet size at 0.48x - a high-rate flood of undersized packets. Source cardinality is unknown (no addresses in the feature schema), so per-source blocking cannot be shown to be effective.",
-      "log_summary": "Connection resets are at 0.00x the benign baseline - below normal, not above. The flood is not completing or tearing down handshakes; it is one-directional traffic that never reaches connection state.",
+      "traffic_summary": "Flow rate is 4.98x the benign baseline with mean packet size at 0.04x - a high-rate flood of undersized packets. Source cardinality is unknown (no addresses in the feature schema), so per-source blocking cannot be shown to be effective.",
+      "log_summary": "Connection-state counters are within normal range for this device.",
       "label_uncertainty": true,
       "recommended_action": "upstream_rate_limit",
       "recommended_duration_s": 300,
@@ -93,15 +95,15 @@
           "result": "PASS"
         }
       ],
-      "behavioral_signature": "dos:tcp:dos-tcp:Header_Length,ICMP,Protocol Type,Rate,syn_count",
-      "manifest_detector": "multiclass",
+      "behavioral_signature": "dos:tcp:dos-tcp:ctx_len_sum,ctx_tcp_ratio,is_icmp,lh_log_dst_rate,lh_pair_share_min",
+      "manifest_detector": "pcap",
       "manifest_policy_version": "policy-v2",
-      "elapsed_s": 3.591,
+      "elapsed_s": 1.475,
       "checks": [
         {
           "check": "detector.replay_produces_windows",
           "result": "PASS",
-          "detail": "12 windows"
+          "detail": "8 windows"
         },
         {
           "check": "detector.fires_on_attack_window",
@@ -116,7 +118,7 @@
         {
           "check": "detector.confidence_in_range",
           "result": "PASS",
-          "detail": "0.9"
+          "detail": "0.9779"
         },
         {
           "check": "detector.confidence_kind_declared",
@@ -211,7 +213,7 @@
         {
           "check": "memory.signature_is_variant_aware",
           "result": "PASS",
-          "detail": "dos:tcp:dos-tcp:Header_Length,ICMP,Protocol Type,Rate,syn_count"
+          "detail": "dos:tcp:dos-tcp:ctx_len_sum,ctx_tcp_ratio,is_icmp,lh_log_dst_rate,lh_pair_share_min"
         },
         {
           "check": "reproducibility.manifest_records_active_detector",
@@ -233,15 +235,15 @@
     },
     {
       "scenario": "medium",
-      "windows": 12,
-      "attack_capture": "tcp-dos",
+      "windows": 8,
+      "attack_capture": "tcp-ddos-tcp",
       "capture_present": true,
-      "variant": "DoS-TCP",
-      "family": "DoS",
+      "variant": "DDoS-TCP",
+      "family": "DDoS",
       "subtype": "TCP",
-      "confidence": 0.8947,
+      "confidence": 0.968,
       "confidence_kind": "calibrated",
-      "anomaly_score": 0.9767,
+      "anomaly_score": 0.97,
       "connection_fanout": 0,
       "device": {
         "id": "BR-01",
@@ -249,8 +251,8 @@
         "criticality": "High"
       },
       "shape": "bandwidth",
-      "traffic_summary": "Flow rate is 22.98x the benign baseline with mean packet size at 0.62x - a high-rate flood of undersized packets. Source cardinality is unknown (no addresses in the feature schema), so per-source blocking cannot be shown to be effective.",
-      "log_summary": "Connection resets are at 0.01x the benign baseline - below normal, not above. The flood is not completing or tearing down handshakes; it is one-directional traffic that never reaches connection state.",
+      "traffic_summary": "Flow rate is 19.44x the benign baseline with mean packet size at 0.07x - a high-rate flood of undersized packets. Source cardinality is unknown (no addresses in the feature schema), so per-source blocking cannot be shown to be effective.",
+      "log_summary": "Connection-state counters are within normal range for this device.",
       "label_uncertainty": true,
       "recommended_action": "upstream_rate_limit",
       "recommended_duration_s": 300,
@@ -291,15 +293,15 @@
           "result": "PASS"
         }
       ],
-      "behavioral_signature": "dos:tcp:dos-tcp:Header_Length,ICMP,Protocol Type,Rate,syn_count",
-      "manifest_detector": "multiclass",
+      "behavioral_signature": "ddos:tcp:ddos-tcp:ctx_len_sum,ctx_tcp_ratio,is_icmp,lh_log_dst_rate,lh_pair_share_min",
+      "manifest_detector": "pcap",
       "manifest_policy_version": "policy-v2",
-      "elapsed_s": 0.513,
+      "elapsed_s": 0.474,
       "checks": [
         {
           "check": "detector.replay_produces_windows",
           "result": "PASS",
-          "detail": "12 windows"
+          "detail": "8 windows"
         },
         {
           "check": "detector.fires_on_attack_window",
@@ -309,12 +311,12 @@
         {
           "check": "detector.labels_within_declared_classes",
           "result": "PASS",
-          "detail": "DoS-TCP"
+          "detail": "DDoS-TCP"
         },
         {
           "check": "detector.confidence_in_range",
           "result": "PASS",
-          "detail": "0.8947"
+          "detail": "0.968"
         },
         {
           "check": "detector.confidence_kind_declared",
@@ -409,7 +411,7 @@
         {
           "check": "memory.signature_is_variant_aware",
           "result": "PASS",
-          "detail": "dos:tcp:dos-tcp:Header_Length,ICMP,Protocol Type,Rate,syn_count"
+          "detail": "ddos:tcp:ddos-tcp:ctx_len_sum,ctx_tcp_ratio,is_icmp,lh_log_dst_rate,lh_pair_share_min"
         },
         {
           "check": "reproducibility.manifest_records_active_detector",
@@ -431,15 +433,15 @@
     },
     {
       "scenario": "high",
-      "windows": 12,
-      "attack_capture": "tcp-dos",
+      "windows": 8,
+      "attack_capture": "tcp-dos-tcp",
       "capture_present": true,
       "variant": "DoS-TCP",
       "family": "DoS",
       "subtype": "TCP",
-      "confidence": 0.8798,
+      "confidence": 0.8279,
       "confidence_kind": "calibrated",
-      "anomaly_score": 0.8601,
+      "anomaly_score": 0.85,
       "connection_fanout": 0,
       "device": {
         "id": "GW-01",
@@ -447,8 +449,8 @@
         "criticality": "Critical"
       },
       "shape": "bandwidth",
-      "traffic_summary": "Flow rate is 42.13x the benign baseline with mean packet size at 0.51x - a high-rate flood of undersized packets. Source cardinality is unknown (no addresses in the feature schema), so per-source blocking cannot be shown to be effective.",
-      "log_summary": "Connection resets are at 0.17x the benign baseline - below normal, not above. The flood is not completing or tearing down handshakes; it is one-directional traffic that never reaches connection state.",
+      "traffic_summary": "Flow rate is 4.54x the benign baseline with mean packet size at 0.18x - a high-rate flood of undersized packets. Source cardinality is unknown (no addresses in the feature schema), so per-source blocking cannot be shown to be effective.",
+      "log_summary": "Connection-state counters are within normal range for this device.",
       "label_uncertainty": true,
       "recommended_action": "upstream_rate_limit",
       "recommended_duration_s": 300,
@@ -489,15 +491,15 @@
           "result": "PASS"
         }
       ],
-      "behavioral_signature": "dos:tcp:dos-tcp:Header_Length,ICMP,Protocol Type,Rate,syn_count",
-      "manifest_detector": "multiclass",
+      "behavioral_signature": "dos:tcp:dos-tcp:ctx_len_sum,ctx_tcp_ratio,is_icmp,lh_log_dst_rate,lh_pair_share_min",
+      "manifest_detector": "pcap",
       "manifest_policy_version": "policy-v2",
-      "elapsed_s": 0.567,
+      "elapsed_s": 0.429,
       "checks": [
         {
           "check": "detector.replay_produces_windows",
           "result": "PASS",
-          "detail": "12 windows"
+          "detail": "8 windows"
         },
         {
           "check": "detector.fires_on_attack_window",
@@ -512,7 +514,7 @@
         {
           "check": "detector.confidence_in_range",
           "result": "PASS",
-          "detail": "0.8798"
+          "detail": "0.8279"
         },
         {
           "check": "detector.confidence_kind_declared",
@@ -607,7 +609,7 @@
         {
           "check": "memory.signature_is_variant_aware",
           "result": "PASS",
-          "detail": "dos:tcp:dos-tcp:Header_Length,ICMP,Protocol Type,Rate,syn_count"
+          "detail": "dos:tcp:dos-tcp:ctx_len_sum,ctx_tcp_ratio,is_icmp,lh_log_dst_rate,lh_pair_share_min"
         },
         {
           "check": "reproducibility.manifest_records_active_detector",
@@ -629,13 +631,13 @@
     },
     {
       "scenario": "mqtt-dos-connect",
-      "windows": 12,
+      "windows": 8,
       "attack_capture": "mqtt-dos-connect",
       "capture_present": true,
       "variant": "MQTT-DoS-Connect",
       "family": "MQTT-Flood",
       "subtype": "MQTT-Connect",
-      "confidence": 0.932,
+      "confidence": 0.964,
       "confidence_kind": "calibrated",
       "anomaly_score": 1.0,
       "connection_fanout": 0,
@@ -645,8 +647,8 @@
         "criticality": "High"
       },
       "shape": "connection",
-      "traffic_summary": "Flow rate is 15.34x the benign baseline with mean packet size at 0.62x. This is a connection-state attack: the contended resource is the connection table rather than bandwidth, so the rate profile understates the damage and the attack may look mild until connections exhaust.",
-      "log_summary": "Connection resets are at 0.00x the benign baseline - below normal, not above. For a connection-state attack this is the expected signature: the flood is not completing or tearing down handshakes, it is one-directional traffic that never reaches connection state.",
+      "traffic_summary": "Flow rate is 0.96x the benign baseline with mean packet size at 0.05x. This is a connection-state attack: the contended resource is the connection table rather than bandwidth, so the rate profile understates the damage and the attack may look mild until connections exhaust.",
+      "log_summary": "Connection-state counters are within normal range for this device.",
       "label_uncertainty": true,
       "recommended_action": "connection_cap",
       "recommended_duration_s": 180,
@@ -687,15 +689,15 @@
           "result": "PASS"
         }
       ],
-      "behavioral_signature": "mqtt-flood:mqtt-connect:mqtt-dos-connect:Header_Length,ICMP,Protocol Type,Rate,syn_count",
-      "manifest_detector": "multiclass",
+      "behavioral_signature": "mqtt-flood:mqtt-connect:mqtt-dos-connect:ctx_len_sum,ctx_tcp_ratio,is_icmp,lh_log_dst_rate,lh_pair_share_min",
+      "manifest_detector": "pcap",
       "manifest_policy_version": "policy-v2",
-      "elapsed_s": 0.636,
+      "elapsed_s": 0.434,
       "checks": [
         {
           "check": "detector.replay_produces_windows",
           "result": "PASS",
-          "detail": "12 windows"
+          "detail": "8 windows"
         },
         {
           "check": "detector.fires_on_attack_window",
@@ -710,7 +712,7 @@
         {
           "check": "detector.confidence_in_range",
           "result": "PASS",
-          "detail": "0.932"
+          "detail": "0.964"
         },
         {
           "check": "detector.confidence_kind_declared",
@@ -810,7 +812,7 @@
         {
           "check": "memory.signature_is_variant_aware",
           "result": "PASS",
-          "detail": "mqtt-flood:mqtt-connect:mqtt-dos-connect:Header_Length,ICMP,Protocol Type,Rate,syn_count"
+          "detail": "mqtt-flood:mqtt-connect:mqtt-dos-connect:ctx_len_sum,ctx_tcp_ratio,is_icmp,lh_log_dst_rate,lh_pair_share_min"
         },
         {
           "check": "reproducibility.manifest_records_active_detector",
@@ -832,15 +834,15 @@
     },
     {
       "scenario": "mqtt-ddos-publish",
-      "windows": 12,
-      "attack_capture": "mqtt-ddos-publish",
+      "windows": 8,
+      "attack_capture": "mqtt-dos-publish",
       "capture_present": true,
       "variant": "MQTT-DoS-Publish",
       "family": "MQTT-Flood",
       "subtype": "MQTT-Publish",
-      "confidence": 0.9327,
+      "confidence": 0.9443,
       "confidence_kind": "calibrated",
-      "anomaly_score": 1.0,
+      "anomaly_score": 0.9997,
       "connection_fanout": 0,
       "device": {
         "id": "BR-01",
@@ -848,7 +850,7 @@
         "criticality": "High"
       },
       "shape": "session",
-      "traffic_summary": "Flow rate is 0.57x the benign baseline with mean packet size at 3.57x. This is an application-session attack carried over established connections: bandwidth and packet size stay close to normal, so rate-based containment alone will not show an effect. The pressure is on broker sessions and topic fan-out.",
+      "traffic_summary": "Flow rate is 5.29x the benign baseline with mean packet size at 0.24x. This is an application-session attack carried over established connections: bandwidth and packet size stay close to normal, so rate-based containment alone will not show an effect. The pressure is on broker sessions and topic fan-out.",
       "log_summary": "TCP connection-state counters are not diagnostic for this attack: an application-session flood rides established connections, so low SYN/ACK/RST activity means the attack did not need to open new connections, not that connections are healthy.",
       "label_uncertainty": true,
       "recommended_action": "upstream_prefix_ratelimit",
@@ -890,15 +892,15 @@
           "result": "PASS"
         }
       ],
-      "behavioral_signature": "mqtt-flood:mqtt-publish:mqtt-dos-publish:Header_Length,ICMP,Protocol Type,Rate,syn_count",
-      "manifest_detector": "multiclass",
+      "behavioral_signature": "mqtt-flood:mqtt-publish:mqtt-dos-publish:ctx_len_sum,ctx_tcp_ratio,is_icmp,lh_log_dst_rate,lh_pair_share_min",
+      "manifest_detector": "pcap",
       "manifest_policy_version": "policy-v2",
-      "elapsed_s": 0.673,
+      "elapsed_s": 0.451,
       "checks": [
         {
           "check": "detector.replay_produces_windows",
           "result": "PASS",
-          "detail": "12 windows"
+          "detail": "8 windows"
         },
         {
           "check": "detector.fires_on_attack_window",
@@ -913,7 +915,7 @@
         {
           "check": "detector.confidence_in_range",
           "result": "PASS",
-          "detail": "0.9327"
+          "detail": "0.9443"
         },
         {
           "check": "detector.confidence_kind_declared",
@@ -1023,7 +1025,7 @@
         {
           "check": "memory.signature_is_variant_aware",
           "result": "PASS",
-          "detail": "mqtt-flood:mqtt-publish:mqtt-dos-publish:Header_Length,ICMP,Protocol Type,Rate,syn_count"
+          "detail": "mqtt-flood:mqtt-publish:mqtt-dos-publish:ctx_len_sum,ctx_tcp_ratio,is_icmp,lh_log_dst_rate,lh_pair_share_min"
         },
         {
           "check": "reproducibility.manifest_records_active_detector",
@@ -1078,12 +1080,7 @@
   ],
   "unverified_classes": [
     "DDoS-ICMP",
-    "DDoS-TCP",
-    "DDoS-UDP",
     "DoS-ICMP",
-    "DoS-SYN",
-    "DoS-TCP",
-    "DoS-UDP",
     "MQTT-DDoS-Publish",
     "MQTT-DoS-Publish"
   ],
@@ -1091,6 +1088,6 @@
     "capture_replay only; live_lab and the physical gateway are not exercised",
     "the lab actuator is a stub, so this proves authorisation and routing, not containment",
     "malicious-traffic suppression remains unmeasured (-1) without independent counters",
-    "only 3 of 13 declared classes have local captures"
+    "only 4 of 13 declared classes have local captures"
   ]
 }

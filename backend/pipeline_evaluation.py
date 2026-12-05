@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from agents.detector.captures import ATTACK_CAPTURES, VARIANT_CLASSES
-from agents.detector.multiclass import DetectorUnavailable, get_multiclass_detector
+from agents.detector.multiclass import DetectorUnavailable, detector_mode, get_multiclass_detector
 from agents.detector.verification import evaluate_verification
 from app.attack_class import classify, label_uncertainty, permitted_actions
 from app.incidents import build_event, detector_artifact, replay_scenario, scenario
@@ -230,7 +230,7 @@ def evaluate_scenario(key: str) -> dict[str, Any]:
     result["manifest_detector"] = manifest["public_config"]["detector"]
     result["manifest_policy_version"] = manifest["public_config"]["policy_version"]
     findings.append(check("reproducibility.manifest_records_active_detector",
-                          manifest["public_config"]["detector"] == os.getenv("IDS_DETECTOR", "legacy")))
+                          manifest["public_config"]["detector"] == detector_mode()))
     findings.append(check("reproducibility.manifest_records_policy_version",
                           manifest["public_config"]["policy_version"] == POLICY_VERSION))
     findings.append(check("reproducibility.manifest_hashes_bundle",
@@ -290,7 +290,7 @@ def failure_mode_checks() -> list[dict[str, Any]]:
 
 
 def run() -> dict[str, Any]:
-    os.environ.setdefault("IDS_DETECTOR", "multiclass")
+    os.environ.setdefault("IDS_DETECTOR", "pcap")
     results = [evaluate_scenario(key) for key in SCENARIOS]
     failures = failure_mode_checks()
 
@@ -307,7 +307,7 @@ def run() -> dict[str, Any]:
 
     report = {
         "generated": time.strftime("%Y-%m-%dT%H:%M:%S"),
-        "detector_mode": os.getenv("IDS_DETECTOR", "legacy"),
+        "detector_mode": detector_mode(),
         "policy_version": POLICY_VERSION,
         "summary": {
             "checks_total": len(all_checks),

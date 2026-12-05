@@ -1,5 +1,6 @@
-import React, { useState } from "react";
-import { services } from "../data/mock";
+import React, { useState, useEffect } from "react";
+import { services as seedServices } from "../data/mock";
+import { getSystemHealth, getSocSettings, saveSocSettings, type ServiceStatus, type SocSettings } from "../api/apiService";
 import type { Screen } from "../types";
 import { useAuth } from "../auth/AuthContext";
 import Field from "../components/Field";
@@ -121,6 +122,17 @@ function PasswordInput({
 export default function SystemHealth({ onNavigate }: Props) {
   const { user, changePassword } = useAuth();
   const [tab, setTab] = useState<"health" | "settings" | "security">("settings");
+  const [serviceList, setServiceList] = useState<ServiceStatus[]>(seedServices);
+
+  useEffect(() => {
+    let active = true;
+    getSystemHealth().then((res) => {
+      if (active && res.data && res.data.length > 0) setServiceList(res.data);
+    });
+    return () => { active = false; };
+  }, []);
+
+  const allNominal = serviceList.every((s) => s.status === "Online");
 
   // Change Password Form State
   const [currentPassword, setCurrentPassword] = useState("");
@@ -133,13 +145,36 @@ export default function SystemHealth({ onNavigate }: Props) {
   const [passError, setPassError] = useState<string | null>(null);
   const [passSuccess, setPassSuccess] = useState<string | null>(null);
 
-  // Settings Toggles State
+  // Settings Toggles State (persisted in SQLite via /api/settings)
   const [activeContainment, setActiveContainment] = useState(true);
   const [autoCritical, setAutoCritical] = useState(false);
   const [caseMemoryReuse, setCaseMemoryReuse] = useState(true);
   const [allowlistCheck, setAllowlistCheck] = useState(true);
   const [emailAlerts, setEmailAlerts] = useState(true);
   const [auditExport, setAuditExport] = useState(true);
+  const [settingsSavedMsg, setSettingsSavedMsg] = useState("Synced with backend SQLite");
+
+  useEffect(() => {
+    let active = true;
+    getSocSettings().then((res) => {
+      if (!active || !res.data) return;
+      setActiveContainment(res.data.activeContainment);
+      setAutoCritical(res.data.autoCritical);
+      setCaseMemoryReuse(res.data.caseMemoryReuse);
+      setAllowlistCheck(res.data.allowlistCheck);
+      setEmailAlerts(res.data.emailAlerts);
+      setAuditExport(res.data.auditExport);
+    });
+    return () => { active = false; };
+  }, []);
+
+  function updateSetting(key: keyof SocSettings, val: boolean, setter: (v: boolean) => void) {
+    setter(val);
+    setSettingsSavedMsg("Saving to backend SQLite...");
+    saveSocSettings({ [key]: val }).then((res) => {
+      setSettingsSavedMsg(res.data ? "Config persisted to backend SQLite" : "Saved locally");
+    });
+  }
 
   // Password strength calculation
   const hasMinLength = newPassword.length >= 8;
@@ -209,9 +244,16 @@ export default function SystemHealth({ onNavigate }: Props) {
             </p>
           </div>
 
-          <span className="badge shrink-0" style={{ background: "var(--low-bg)", borderColor: "var(--low-line)", color: "var(--success)" }}>
-            <span className="dot dot-online" aria-hidden />
-            ALL MICROSERVICES NOMINAL
+          <span
+            className="badge shrink-0"
+            style={{
+              background: allNominal ? "var(--low-bg)" : "var(--critical-bg)",
+              borderColor: allNominal ? "var(--low-line)" : "var(--critical-line)",
+              color: allNominal ? "var(--success)" : "var(--critical)",
+            }}
+          >
+            <span className={`dot ${allNominal ? "dot-online" : ""}`} style={!allNominal ? { background: "var(--critical)" } : undefined} aria-hidden />
+            {allNominal ? "ALL MICROSERVICES NOMINAL" : "SERVICE DEGRADATION"}
           </span>
         </div>
 
@@ -431,19 +473,19 @@ export default function SystemHealth({ onNavigate }: Props) {
                   label="Enable Active Containment"
                   sub="Allow Controller to propose real-time network modifications (requires manual approval by default)."
                   checked={activeContainment}
-                  onChange={setActiveContainment}
+                  onChange={(v: boolean) => updateSetting("activeContainment", v, setActiveContainment)}
                 />
                 <Toggle
                   label="Auto-Execute Critical Mitigation"
                   sub="Skip manual approval for Critical severity incidents with > 98% confidence score."
                   checked={autoCritical}
-                  onChange={setAutoCritical}
+                  onChange={(v: boolean) => updateSetting("autoCritical", v, setAutoCritical)}
                 />
                 <Toggle
                   label="BioMed Clinical Safeguard Validation"
                   sub="Verify device tier with BioMed database before applying packet filters to prevent clinical downtime."
                   checked={allowlistCheck}
-                  onChange={setAllowlistCheck}
+                  onChange={(v: boolean) => updateSetting("allowlistCheck", v, setAllowlistCheck)}
                 />
               </div>
 
@@ -459,19 +501,19 @@ export default function SystemHealth({ onNavigate }: Props) {
                   label="Use Historical Case Memory (CBR)"
                   sub="Check past incidents to recommend safe reuse of successful mitigation playbooks."
                   checked={caseMemoryReuse}
-                  onChange={setCaseMemoryReuse}
+                  onChange={(v: boolean) => updateSetting("caseMemoryReuse", v, setCaseMemoryReuse)}
                 />
                 <Toggle
                   label="Critical Event Email &amp; SIEM Notifications"
                   sub="Transmit automated webhooks to hospital SIEM / Splunk upon incident triage."
                   checked={emailAlerts}
-                  onChange={setEmailAlerts}
+                  onChange={(v: boolean) => updateSetting("emailAlerts", v, setEmailAlerts)}
                 />
                 <Toggle
                   label="Immutable Audit Trail Logging"
                   sub="Maintain cryptographic hash chain for all analyst actions and simulation records."
                   checked={auditExport}
-                  onChange={setAuditExport}
+                  onChange={(v: boolean) => updateSetting("auditExport", v, setAuditExport)}
                 />
               </div>
 
@@ -479,7 +521,7 @@ export default function SystemHealth({ onNavigate }: Props) {
                 className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t pt-4"
                 style={{ borderColor: "var(--border)" }}
               >
-                <span className="mono text-[12px]" style={{ color: "var(--lime)" }}>Config auto-saved to localStorage</span>
+                <span className="mono text-[12px]" style={{ color: "var(--lime)" }}>{settingsSavedMsg}</span>
                 <button type="button" onClick={() => setTab("security")} className="btn btn-secondary btn-sm">
                   Manage Account &amp; Password →
                 </button>
@@ -491,7 +533,7 @@ export default function SystemHealth({ onNavigate }: Props) {
         {/* TAB: SERVICE HEALTH TELEMETRY */}
         {tab === "health" && (
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-            {services.map((s) => {
+            {serviceList.map((s) => {
               const online = s.status === "Online";
               return (
                 <div key={s.name} className="panel flex flex-col justify-between p-5">

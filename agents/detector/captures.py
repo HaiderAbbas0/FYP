@@ -1,8 +1,9 @@
-"""Compatibility shim: capture registry and variant classes backed by PCAP files.
+"""Capture registry and variant classes backed by PCAP files under `data/pcap_test`.
 
-The joblib detector scores raw PCAP captures (not CSVs). The scenario map lives
-in `backend/app/incidents.py`; this shim re-exports names the tests and
-evaluation scripts expect, pointing them at `data/pcap_test`.
+The joblib detector (`Detector_Run_2/run_c53a51becb/models/detector_bundle.joblib`)
+scores raw PCAP captures (not CSVs). Scenario routing lives in
+`backend/app/incidents.py`; this module exposes the canonical PCAP paths and
+the 13-class label space.
 """
 
 from __future__ import annotations
@@ -10,7 +11,7 @@ from __future__ import annotations
 from pathlib import Path
 
 _HERE = Path(__file__).resolve()
-_PROJECT_ROOT = _HERE.parents[3]  # agents/detector/captures.py -> FYP root
+_PROJECT_ROOT = _HERE.parents[2]  # agents/detector/captures.py -> FYP root
 PCAP_DIR = _PROJECT_ROOT / "data" / "pcap_test"
 
 # Every PCAP capture under data/pcap_test, keyed by scenario-friendly names.
@@ -19,7 +20,9 @@ ATTACK_CAPTURES = {
     "tcp-ddos-syn": PCAP_DIR / "TCP_IP-DDoS-SYN_test.pcap",
     "tcp-ddos-tcp": PCAP_DIR / "TCP_IP-DDoS-TCP_test.pcap",
     "tcp-ddos-udp": PCAP_DIR / "TCP_IP-DDoS-UDP1_test.pcap",
+    "tcp-ddos-udp2": PCAP_DIR / "TCP_IP-DDoS-UDP2_test.pcap",
     "tcp-ddos-icmp": PCAP_DIR / "TCP_IP-DDoS-ICMP1_test.pcap",
+    "tcp-ddos-icmp2": PCAP_DIR / "TCP_IP-DDoS-ICMP2_test.pcap",
     "tcp-dos-syn": PCAP_DIR / "TCP_IP-DoS-SYN_test.pcap",
     "tcp-dos-tcp": PCAP_DIR / "TCP_IP-DoS-TCP_test.pcap",
     "tcp-dos-udp": PCAP_DIR / "TCP_IP-DoS-UDP_test.pcap",
@@ -49,12 +52,24 @@ VARIANT_CLASSES = [
     "MQTT-DDoS-Publish",
 ]
 
-SAMPLE_CAPTURES = dict(ATTACK_CAPTURES)
+SAMPLE_CAPTURES = {
+    "benign": BENIGN_CAPTURE,
+    **ATTACK_CAPTURES,
+}
 
 
 def capture_for(key: str) -> Path:
     """Resolve a capture key to a path under data/pcap_test."""
+    if key == "benign":
+        return BENIGN_CAPTURE
     return ATTACK_CAPTURES[key]
 
 
-__all__ = ["ATTACK_CAPTURES", "BENIGN_CAPTURE", "VARIANT_CLASSES", "SAMPLE_CAPTURES", "capture_for", "PCAP_DIR"]
+__all__ = [
+    "ATTACK_CAPTURES",
+    "BENIGN_CAPTURE",
+    "VARIANT_CLASSES",
+    "SAMPLE_CAPTURES",
+    "capture_for",
+    "PCAP_DIR",
+]

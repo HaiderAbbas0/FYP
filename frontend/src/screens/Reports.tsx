@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import type { Screen } from "../types";
 import Field from "../components/Field";
+import { getAuditLog, getDevices, getIncidents } from "../api/apiService";
 
 interface Props { onNavigate: (s: Screen) => void; }
 
@@ -26,6 +27,37 @@ export default function Reports({ onNavigate }: Props) {
 
   const active = REPORT_TYPES.find((r) => r.id === reportType)!;
   const range = TIME_RANGES.find((r) => r.id === timeRange)!;
+  const [exportStatus, setExportStatus] = useState<string | null>(null);
+
+  async function buildReportPayload() {
+    if (reportType === "devices") {
+      const res = await getDevices();
+      return { reportType, timeRange, from, to, items: res.data ?? [] };
+    }
+    if (reportType === "audit") {
+      const res = await getAuditLog();
+      return { reportType, timeRange, from, to, items: res.data ?? [] };
+    }
+    const res = await getIncidents();
+    return { reportType, timeRange, from, to, items: res.data?.items ?? [] };
+  }
+
+  async function handlePreview() {
+    const data = await buildReportPayload();
+    setExportStatus(`Ready: ${data.items.length} records loaded from backend`);
+  }
+
+  async function handleExport() {
+    const data = await buildReportPayload();
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `medisoc-${reportType}-${timeRange}-${Date.now()}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setExportStatus(`Exported ${data.items.length} records`);
+  }
 
   function OptionGroup({
     label,
@@ -132,9 +164,12 @@ export default function Reports({ onNavigate }: Props) {
             </p>
 
             <div className="flex flex-wrap items-center justify-center gap-3">
-              <button type="button" className="btn btn-secondary px-6">Preview</button>
-              <button type="button" className="btn btn-primary px-6">Export PDF</button>
+              <button type="button" onClick={handlePreview} className="btn btn-secondary px-6">Preview</button>
+              <button type="button" onClick={handleExport} className="btn btn-primary px-6">Export Report</button>
             </div>
+            {exportStatus && (
+              <p className="mono mt-3 text-[12px]" style={{ color: "var(--lime)" }}>{exportStatus}</p>
+            )}
           </div>
         </div>
       </div>

@@ -1,14 +1,38 @@
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import type { Screen } from "../types";
 import { severityClass, severityTone } from "../components/severity";
-import { devices, incidents } from "../data/mock";
+import { devices as seedDevices, incidents as seedIncidents } from "../data/mock";
+import { getDevices, getIncidents, requestDeviceIsolation, type Device, type Incident } from "../api/apiService";
 
 interface Props { onNavigate: (s: Screen) => void; }
 
 export default function DeviceDetail({ onNavigate }: Props) {
-  const d = devices[0];
+  const [deviceList, setDeviceList] = useState<Device[]>(seedDevices);
+  const [incidentList, setIncidentList] = useState<Incident[]>(seedIncidents);
+  const [isolating, setIsolating] = useState(false);
   const [tab, setTab] = useState<"overview" | "incidents">("overview");
+
+  useEffect(() => {
+    let active = true;
+    Promise.all([getDevices(), getIncidents()]).then(([devRes, incRes]) => {
+      if (!active) return;
+      if (devRes.data && devRes.data.length > 0) setDeviceList(devRes.data);
+      if (incRes.data?.items) setIncidentList(incRes.data.items);
+    });
+    return () => { active = false; };
+  }, []);
+
+  const selectedId = sessionStorage.getItem("medisoc_selected_device_id");
+  const d = deviceList.find((x) => x.id === selectedId) ?? deviceList[0];
   const sv = severityTone(d.criticality);
+
+  async function handleIsolate() {
+    setIsolating(true);
+    await requestDeviceIsolation(d.id, "admin@iomt-testbed.local");
+    const refreshed = await getDevices();
+    if (refreshed.data) setDeviceList(refreshed.data);
+    setIsolating(false);
+  }
 
   return (
     <div className="h-full overflow-y-auto">
@@ -44,8 +68,13 @@ export default function DeviceDetail({ onNavigate }: Props) {
             </div>
 
             <div className="flex items-center gap-2">
-              <button type="button" className="btn btn-secondary btn-sm" disabled>
-                Isolate Network
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={isolating || d.status === "Isolated"}
+                onClick={handleIsolate}
+              >
+                {d.status === "Isolated" ? "Isolated" : isolating ? "Isolating..." : "Isolate Network"}
               </button>
             </div>
           </div>
@@ -163,10 +192,17 @@ export default function DeviceDetail({ onNavigate }: Props) {
                   </tr>
                 </thead>
                 <tbody>
-                  {incidents
-                    .filter((i) => i.target.includes(d.name))
+                  {incidentList
+                    .filter((i) => i.target.includes(d.name) || i.targetId === d.id)
                     .map((inc) => (
-                      <tr key={inc.id} className="cursor-pointer" onClick={() => onNavigate("incident-overview")}>
+                      <tr
+                        key={inc.id}
+                        className="cursor-pointer"
+                        onClick={() => {
+                          sessionStorage.setItem("medisoc_selected_incident_id", inc.id);
+                          onNavigate("incident-overview");
+                        }}
+                      >
                         <td className="mono font-semibold text-[var(--text)]">{inc.id}</td>
                         <td className="text-[var(--text-2)]">{inc.attack}</td>
                         <td>

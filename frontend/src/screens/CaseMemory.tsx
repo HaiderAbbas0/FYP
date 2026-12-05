@@ -1,12 +1,11 @@
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import type { Screen } from "../types";
 import { outcomeTone } from "../components/severity";
-import { cases } from "../data/mock";
+import { cases as seedCases } from "../data/mock";
+import { getCases, type Case } from "../api/apiService";
 
 interface Props { onNavigate: (s: Screen) => void; }
 
-const TOTAL = 128;
-const COUNTS = { success: 104, partial: 18, failed: 5, harmful: 1 };
 const TREND_FAILED = [8, 7, 6, 5];
 const TREND_HARMFUL = [0, 1, 0, 1];
 
@@ -42,16 +41,17 @@ function CBRIcon() {
   );
 }
 
-function StatusBar() {
+function StatusBar({ total, counts }: { total: number; counts: { success: number; partial: number; failed: number; harmful: number } }) {
   const segs = [
-    { key: "success", count: COUNTS.success, color: "#1E3A28", label: "Resolved", text: "var(--text-3)", alert: false },
-    { key: "partial", count: COUNTS.partial, color: "#4A3410", label: "Partial", text: "var(--text-3)", alert: false },
-    { key: "failed", count: COUNTS.failed, color: "#7A2020", label: "Failed", text: "#FCA5A5", alert: true },
-    { key: "harmful", count: COUNTS.harmful, color: "#FF5A5A", label: "Harmful", text: "#FF5A5A", alert: true },
+    { key: "success", count: counts.success, color: "#1E3A28", label: "Resolved", text: "var(--text-3)", alert: false },
+    { key: "partial", count: counts.partial, color: "#4A3410", label: "Partial", text: "var(--text-3)", alert: false },
+    { key: "failed", count: counts.failed, color: "#7A2020", label: "Failed", text: "#FCA5A5", alert: true },
+    { key: "harmful", count: counts.harmful, color: "#FF5A5A", label: "Harmful", text: "#FF5A5A", alert: true },
   ];
   const MIN_PCT = 7;
   const extra = 100 - segs.length * MIN_PCT;
-  const widths = segs.map((s) => MIN_PCT + (s.count / TOTAL) * extra);
+  const denom = Math.max(total, 1);
+  const widths = segs.map((s) => MIN_PCT + (s.count / denom) * extra);
 
   return (
     <div>
@@ -80,7 +80,7 @@ function StatusBar() {
               {s.count}
             </div>
             <div className="mt-1 text-[11.5px] text-[var(--text-4)]">
-              {((s.count / TOTAL) * 100).toFixed(s.count < 10 ? 1 : 0)}% of {TOTAL}
+              {((s.count / denom) * 100).toFixed(s.count < 10 ? 1 : 0)}% of {total}
             </div>
             {s.alert && (
               <div className="mt-1 text-[11px]" style={{ color: "var(--text-4)" }}>
@@ -143,6 +143,24 @@ function TrustCell({ uses, reliability }: { uses: number; reliability: number })
 
 export default function CaseMemory({ onNavigate }: Props) {
   const [showHow, setShowHow] = useState(false);
+  const [caseList, setCaseList] = useState<Case[]>(seedCases);
+
+  useEffect(() => {
+    let active = true;
+    getCases().then((res) => {
+      if (active && res.data && res.data.length > 0) setCaseList(res.data);
+    });
+    return () => { active = false; };
+  }, []);
+
+  const totalCases = caseList.length;
+  const counts = {
+    success: caseList.filter((c) => c.outcome === "SUCCESS").length,
+    partial: caseList.filter((c) => c.outcome === "PARTIAL").length,
+    failed: caseList.filter((c) => c.outcome === "FAILED").length,
+    harmful: caseList.filter((c) => c.outcome === "HARMFUL").length,
+  };
+  const resolutionRate = totalCases > 0 ? ((counts.success / totalCases) * 100).toFixed(1) : "0.0";
 
   return (
     <div className="h-full overflow-y-auto">
@@ -185,10 +203,10 @@ export default function CaseMemory({ onNavigate }: Props) {
               </div>
 
               <div className="text-right">
-                <div className="mono text-[40px] font-bold leading-none tracking-tight text-[var(--text)]">{TOTAL}</div>
+                <div className="mono text-[40px] font-bold leading-none tracking-tight text-[var(--text)]">{totalCases}</div>
                 <div className="mt-1 text-[13px] text-[var(--text-4)]">validated cases in memory</div>
                 <div className="mt-1.5 flex items-center justify-end gap-2">
-                  <span className="mono text-[19px] font-semibold text-[var(--text)]">81.3%</span>
+                  <span className="mono text-[19px] font-semibold text-[var(--text)]">{resolutionRate}%</span>
                   <span className="text-[13px] text-[var(--text-4)]">full resolution rate</span>
                   <span
                     className="mono rounded px-1.5 py-0.5 text-[10.5px]"
@@ -211,7 +229,7 @@ export default function CaseMemory({ onNavigate }: Props) {
               </div>
             )}
 
-            <StatusBar />
+            <StatusBar total={totalCases} counts={counts} />
           </div>
         </div>
 
@@ -234,8 +252,15 @@ export default function CaseMemory({ onNavigate }: Props) {
                 </tr>
               </thead>
               <tbody>
-                {cases.map((c, idx) => (
-                  <tr key={c.id} className="table-row-hover" onClick={() => onNavigate("case-detail")}>
+                {caseList.map((c, idx) => (
+                  <tr
+                    key={c.id}
+                    className="table-row-hover"
+                    onClick={() => {
+                      sessionStorage.setItem("medisoc_selected_case_id", c.id);
+                      onNavigate("case-detail");
+                    }}
+                  >
                     <td>
                       <div className="flex items-center gap-2.5">
                         <span
@@ -245,7 +270,7 @@ export default function CaseMemory({ onNavigate }: Props) {
                         />
                         <span>
                           <span className="mono block text-[13px] font-semibold" style={{ color: "var(--violet)" }}>{c.id}</span>
-                          <span className="mono mt-0.5 block text-[11.5px] text-[var(--text-4)]">entry {TOTAL - idx}</span>
+                          <span className="mono mt-0.5 block text-[11.5px] text-[var(--text-4)]">entry {totalCases - idx}</span>
                         </span>
                       </div>
                     </td>
@@ -278,7 +303,7 @@ export default function CaseMemory({ onNavigate }: Props) {
         </div>
 
         <p className="mono mt-4 text-center text-[12px] text-[var(--text-4)]">
-          Showing {cases.length} of {TOTAL} cases · trust = validated-uses × outcome-weighted reliability · sorted by last activation
+          Showing {caseList.length} of {totalCases} cases · trust = validated-uses × outcome-weighted reliability · sorted by last activation
         </p>
       </div>
     </div>

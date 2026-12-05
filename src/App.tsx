@@ -13,6 +13,7 @@ import CaseDetail from "./screens/CaseDetail";
 import Evaluation from "./screens/Evaluation";
 import SystemHealth from "./screens/SystemHealth";
 import RuntimeWorkspace from "./components/RuntimeWorkspace";
+import { getApiBase } from "./agents/api";
 
 export default function App() {
   const [screen, setScreen] = useState<Screen>("dashboard");
@@ -35,7 +36,7 @@ export default function App() {
   return (
     <div className="h-full flex flex-col pt-3" style={{ background: "#0A0C0A" }}>
       <TopNav screen={screen} onNavigate={navigate} onLogout={() => {
-        const api = import.meta.env.VITE_API_BASE_URL ?? import.meta.env.VITE_API_BASE ?? 'http://localhost:8099';
+        const api = getApiBase();
         void fetch(`${api}/api/auth/session`, { method: 'DELETE', credentials: 'include' }).then(response => {
           if (response.ok || response.status === 401) window.location.reload();
           else window.alert('Session logout failed. Retry when the runtime is available.');

@@ -1,7 +1,13 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import type { Screen } from "../types";
 import ConfirmDialog from "../components/ConfirmDialog";
 import Field from "../components/Field";
+import {
+  getScenarios,
+  startSimulationRun,
+  subscribeRunEvents,
+  type ScenarioDescriptor,
+} from "../api/apiService";
 
 interface Props { onNavigate: (s: Screen) => void; }
 
@@ -78,6 +84,18 @@ export default function AttackSimulation({ onNavigate }: Props) {
   const [packetRate, setPacketRate] = useState(0);
   const [bandwidth, setBandwidth] = useState(0);
   const [targetLatency, setTargetLatency] = useState(4.2);
+  const [backendScenarios, setBackendScenarios] = useState<ScenarioDescriptor[]>([]);
+  const [activeRunId, setActiveRunId] = useState<string | null>(null);
+  const unsubRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    getScenarios().then((res) => {
+      if (res.data) setBackendScenarios(res.data);
+    });
+    return () => {
+      unsubRef.current?.();
+    };
+  }, []);
 
   const vectors = [
     { value: "MQTT Connect Flood", label: "MQTT Connect Flood (DDoS Broker Exhaustion)" },
@@ -147,49 +165,141 @@ export default function AttackSimulation({ onNavigate }: Props) {
     return () => clearInterval(timer);
   }, [running, duration, intensity]);
 
-  function handleStartSimulation() {
+  async function handleStartSimulation() {
     setConfirmOpen(false);
+    unsubRef.current?.();
     setRunning(true);
-    setProgress(0);
+    setProgress(5);
     setElapsed(0);
-    setActiveStep(0);
+    setActiveStep(1);
     setSimCompleted(false);
     setReportExported(false);
 
+    const scenarioKey =
+      targetDevice === "Gateway-01" || targetDevice === "GW-01"
+        ? "medium"
+        : targetDevice.includes("Broker") || targetDevice === "BR-01"
+          ? "high"
+          : intensity === "High"
+            ? "high"
+            : intensity === "Low"
+              ? "low"
+              : "medium";
+
     const now = new Date().toLocaleTimeString();
     setConsoleLogs([
-      { time: now, text: `[INIT] Isolated Lab Mode engaged for target ${targetDevice}.`, type: "info" },
+      { time: now, text: `[INIT] Dispatching live capture_replay run to backend for ${targetDevice} (scenario=${scenarioKey})...`, type: "info" },
       { time: now, text: `[ATTACK-VECTOR] Scenario: ${attackVector} · Mode: ${attackMode} · Intensity: ${intensity}`, type: "warn" },
-      { time: now, text: `[SIM-ENGINE] Generating synthetic ${attackMode} packet streams from ${sourceCount} isolated virtual sources...`, type: "warn" },
     ]);
 
-    setTimeout(() => {
-      setConsoleLogs((prev) => [
-        ...prev,
-        { time: new Date().toLocaleTimeString(), text: `[DETECTION] Anomaly detected: MQTT connection rate exceeds baseline threshold (> 850 conn/s).`, type: "crit" },
-      ]);
-    }, 1500);
+    const started = await startSimulationRun({
+      scenario: scenarioKey,
+      source_mode: "capture_replay",
+      speed: intensity === "High" ? 6.0 : intensity === "Medium" ? 4.0 : 2.0,
+    });
 
-    setTimeout(() => {
+    if (!started.data?.run_id) {
       setConsoleLogs((prev) => [
         ...prev,
-        { time: new Date().toLocaleTimeString(), text: `[CASE-MEMORY] Matching historical case: CAS-041 (IoMT Gateway Flood) found with 96.4% confidence.`, type: "info" },
+        { time: new Date().toLocaleTimeString(), text: `[WARN] Backend run API unavailable (${started.error ?? "offline"}) — running local simulation fallback.`, type: "warn" },
       ]);
-    }, 3000);
+      return;
+    }
 
-    setTimeout(() => {
-      setConsoleLogs((prev) => [
-        ...prev,
-        { time: new Date().toLocaleTimeString(), text: `[BIOMED-SAFEGUARD] Validated target ${targetDevice} clinical priority tier: CRITICAL.`, type: "success" },
-        { time: new Date().toLocaleTimeString(), text: `[RESPONSE] Enforcing safe rate-limit & client connection throttling without service drop.`, type: "success" },
-      ]);
-    }, 4500);
+    const runId = started.data.run_id;
+    setActiveRunId(runId);
+    sessionStorage.setItem("medisoc_selected_incident_id", runId);
+    setConsoleLogs((prev) => [
+      ...prev,
+      { time: new Date().toLocaleTimeString(), text: `[RUN-ACCEPTED] Backend job ${runId} queued. Subscribing to live SSE event stream...`, type: "info" },
+    ]);
+
+    unsubRef.current = subscribeRunEvents(
+      runId,
+      (ev) => {
+        const t = new Date().toLocaleTimeString();
+        const type = String(ev?.type ?? "");
+        if (type === "window") {
+          const w = ev?.window ?? ev ?? {};
+          const stats = w?.stats ?? {};
+          const rate = Number(stats.Rate ?? w?.rate ?? 1800);
+          const pMean = Number(w?.window_mean_attack_probability ?? w?.p_mean ?? 0.5);
+          setPacketRate(Math.round(rate));
+          setBandwidth(Number((rate * 0.004).toFixed(2)));
+          setTargetLatency(Number((4.5 + pMean * 42).toFixed(1)));
+        } else if (type === "node.enter") {
+          const node = String(ev?.node ?? "").toLowerCase();
+          if (node === "detector") {
+            setActiveStep((s) => Math.max(s, 1));
+            setProgress((p) => Math.max(p, 25));
+          } else if (node === "memory" || node === "planner") {
+            setActiveStep((s) => Math.max(s, 2));
+            setProgress((p) => Math.max(p, 50));
+          } else if (node === "investigator") {
+            setActiveStep((s) => Math.max(s, 3));
+            setProgress((p) => Math.max(p, 68));
+          } else if (node === "responder" || node === "validator") {
+            setActiveStep((s) => Math.max(s, 3));
+            setProgress((p) => Math.max(p, 85));
+          }
+        } else if (type === "artifact") {
+          const title = String(ev?.title ?? "Artifact");
+          const p = ev?.payload ?? {};
+          setConsoleLogs((prev) => [
+            ...prev,
+            {
+              time: t,
+              text: `[ARTIFACT · ${title}] ${p?.attack_variant ? `${p.attack_variant} · p=${Number(p.confidence ?? p.variant_confidence ?? 0).toFixed(2)}` : p?.action ? `Action=${p.action}` : p?.outcome ? `Outcome=${p.outcome}` : ev?.node ?? "recorded"}`,
+              type: title.toLowerCase().includes("detector") ? "crit" : "info",
+            },
+          ]);
+        } else if (type === "decision") {
+          setActiveStep((s) => Math.max(s, 2));
+          setProgress((p) => Math.max(p, 58));
+          setConsoleLogs((prev) => [
+            ...prev,
+            {
+              time: t,
+              text: `[DECISION] ${ev?.question ?? "Route"}: ${ev?.choice ?? ""} ${ev?.rationale ? `(${ev.rationale})` : ""}`,
+              type: "info",
+            },
+          ]);
+        } else if (type === "log" && ev?.msg) {
+          const lvl = String(ev.level ?? "info").toLowerCase();
+          setConsoleLogs((prev) => [
+            ...prev,
+            {
+              time: t,
+              text: `[${String(ev.agent ?? "agent").toUpperCase()}] ${ev.msg}`,
+              type: lvl === "error" || lvl === "alert" ? "crit" : lvl === "warn" ? "warn" : lvl === "ok" ? "success" : "info",
+            },
+          ]);
+        } else if (type === "run.end") {
+          setActiveStep(4);
+          setProgress(100);
+          setRunning(false);
+          setSimCompleted(true);
+          setConsoleLogs((prev) => [
+            ...prev,
+            {
+              time: t,
+              text: `[RUN-COMPLETE] ${runId} finished · outcome=${ev?.outcome ?? "SUCCESS"} · ${ev?.summary ?? "Incident recorded in SOC."}`,
+              type: ev?.outcome === "SUCCESS" ? "success" : "warn",
+            },
+          ]);
+        }
+      },
+      () => {
+        /* Stream closed */
+      },
+    );
   }
 
   function handleExportReport() {
     setReportExported(true);
     const reportData = {
-      simulationId: `SIM-LAB-${Date.now()}`,
+      simulationId: activeRunId ?? `SIM-LAB-${Date.now()}`,
+      backendConnected: backendScenarios.length > 0,
       timestamp: new Date().toISOString(),
       mode: attackMode,
       vector: attackVector,

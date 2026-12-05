@@ -26,10 +26,13 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
+from pydantic import BaseModel, Field
 
 from .config import settings
 from .detector import (
     get_detector,
+    get_multiclass_detector,
+    evaluate_verification,
     detector_mode,
     multiclass_runtime_status,
     DetectorUnavailable,
@@ -74,11 +77,12 @@ WORKERS: RunWorkerService | None = None
 
 @app.middleware('http')
 async def access_control(request: Request, call_next):
-    if request.url.path.startswith('/api/') and request.url.path not in ('/api/health', '/api/ready') and request.method != 'OPTIONS':
+    open_paths = {'/api/health', '/api/ready', '/api/auth/login', '/api/auth/reset-password'}
+    if request.url.path.startswith('/api/') and request.url.path not in open_paths and request.method != 'OPTIONS':
         role = 'viewer'
         if request.method not in ('GET', 'HEAD'):
             role = 'operator'
-        if request.url.path == '/api/auth/session':
+        if request.url.path in ('/api/auth/session', '/api/auth/change-password'):
             role = 'viewer'
         if request.url.path in ('/api/memory/reset', '/api/memory/cache/clear', '/api/audit', '/api/evaluation/experiments'):
             role = 'admin' if request.method != 'GET' or request.url.path == '/api/audit' else 'viewer'
@@ -92,6 +96,81 @@ async def access_control(request: Request, call_next):
 # CORS wraps authentication so browser clients can read 401/403 responses.
 app.add_middleware(CORSMiddleware, allow_origins=list(settings.cors_origins),
                    allow_methods=["*"], allow_headers=["*"], allow_credentials=True)
+
+
+class LoginPayload(BaseModel):
+    email: str = Field(..., min_length=3, max_length=200)
+    password: str = Field(..., min_length=1, max_length=200)
+
+
+class ChangePasswordPayload(BaseModel):
+    current_password: str = Field(..., min_length=1, max_length=200)
+    new_password: str = Field(..., min_length=6, max_length=200)
+
+
+class ResetPasswordPayload(BaseModel):
+    email: str = "admin@iomt-testbed.local"
+    new_password: str = Field(..., min_length=6, max_length=200)
+
+
+class IncidentNotePayload(BaseModel):
+    note: str = ""
+    reason: str = ""
+
+
+class IncidentResponsePayload(BaseModel):
+    action: str = Field(..., min_length=1, max_length=200)
+    authorized_by: str = "admin@iomt-testbed.local"
+
+
+class DeviceIsolatePayload(BaseModel):
+    requested_by: str = "admin@iomt-testbed.local"
+
+
+class SocSettingsPayload(BaseModel):
+    activeContainment: bool | None = None
+    autoCritical: bool | None = None
+    caseMemoryReuse: bool | None = None
+    allowlistCheck: bool | None = None
+    emailAlerts: bool | None = None
+    auditExport: bool | None = None
+
+
+@app.post('/api/auth/login')
+async def login_user(body: LoginPayload, request: Request, response: Response):
+    from .auth import Principal
+    user = await asyncio.to_thread(RUNS.authenticate_user, body.email, body.password)
+    if not user:
+        await asyncio.to_thread(RUNS.audit, body.email, 'user.login.failed', 'session')
+        raise HTTPException(401, 'Invalid email or password.')
+    backend_role = {'super_admin': 'admin', 'analyst': 'operator', 'viewer': 'viewer'}.get(user['role'], 'viewer')
+    principal = Principal(user['email'], backend_role)
+    if len(AUTH.secret) >= 32:
+        token = AUTH.create_session(principal)
+        response.set_cookie('ids_session', token, httponly=True, secure=request.url.scheme == 'https',
+                            samesite='strict', max_age=AUTH.ttl, path='/api')
+    await asyncio.to_thread(RUNS.audit, user['email'], 'user.login', user['role'])
+    return {'user': user, 'backend_role': backend_role, 'expires_in_s': AUTH.ttl}
+
+
+@app.post('/api/auth/change-password')
+async def change_password(body: ChangePasswordPayload, request: Request):
+    actor = request.state.principal.key_id
+    email = actor if '@' in actor else 'admin@iomt-testbed.local'
+    changed, err = await asyncio.to_thread(RUNS.change_user_password, email, body.current_password, body.new_password)
+    if not changed:
+        raise HTTPException(400, err or 'Failed to change password')
+    await asyncio.to_thread(RUNS.audit, email, 'user.password.change', email)
+    return {'success': True}
+
+
+@app.post('/api/auth/reset-password')
+async def reset_password(body: ResetPasswordPayload):
+    ok = await asyncio.to_thread(RUNS.reset_user_password, body.email, body.new_password)
+    if not ok:
+        raise HTTPException(404, 'Account not found')
+    await asyncio.to_thread(RUNS.audit, body.email, 'user.password.reset', body.email)
+    return {'success': True}
 
 
 @app.post('/api/auth/session')
@@ -261,7 +340,7 @@ async def multiclass_detector_info() -> dict:
     card["verification"] = verification
     card["verified_class_count"] = verification["summary"]["verified"]
     card["note"] = (
-        card["note"]
+        card.get("note", "PCAP joblib bundle.")
         + f" Verified {verification['summary']['verified']} of {verification['summary']['declared']} "
         "declared classes under the recorded standard; see `verification` before treating a class "
         "label as established."
@@ -717,3 +796,90 @@ async def evaluate(request: Request, repeats: int = Query(1, ge=1, le=10)):
     RUNS.save_experiment(experiment_id, report['manifest'], report)
     RUNS.audit(request.state.principal.key_id, 'evaluation.create', experiment_id)
     return {'experiment_id': experiment_id, **report}
+
+
+@app.get('/api/incidents')
+async def list_incidents(limit: int = Query(100, ge=1, le=500)):
+    runs = await asyncio.to_thread(RUNS.list_runs, limit)
+    actions = await asyncio.to_thread(RUNS.get_incident_actions)
+    items = []
+    for r in runs:
+        events = await asyncio.to_thread(RUNS.events_after, r['run_id'], 0, 200)
+        items.append({'run': r, 'events': events, 'override': actions.get(r['run_id'])})
+    return {'incidents': items, 'overrides': actions}
+
+
+@app.post('/api/incidents/{incident_id}/acknowledge')
+async def acknowledge_incident(incident_id: str, body: IncidentNotePayload, request: Request):
+    actor = request.state.principal.key_id
+    saved = await asyncio.to_thread(
+        RUNS.set_incident_action, incident_id, status='Resolved', assignee=actor, note=body.note or 'Acknowledged by analyst',
+    )
+    await asyncio.to_thread(RUNS.audit, actor, 'incident.acknowledge', incident_id, {'note': body.note})
+    return {'success': True, 'incident': saved}
+
+
+@app.post('/api/incidents/{incident_id}/escalate')
+async def escalate_incident(incident_id: str, body: IncidentNotePayload, request: Request):
+    actor = request.state.principal.key_id
+    saved = await asyncio.to_thread(
+        RUNS.set_incident_action, incident_id, status='Escalated', note=body.reason or body.note or 'Escalated for review',
+    )
+    await asyncio.to_thread(RUNS.audit, actor, 'incident.escalate', incident_id, {'reason': body.reason or body.note})
+    return {'success': True, 'incident': saved}
+
+
+@app.post('/api/incidents/{incident_id}/response')
+async def authorize_incident_response(incident_id: str, body: IncidentResponsePayload, request: Request):
+    actor = body.authorized_by or request.state.principal.key_id
+    saved = await asyncio.to_thread(
+        RUNS.set_incident_action,
+        incident_id,
+        status='Resolved',
+        outcome='SUCCESS',
+        assignee=actor,
+        recommended_action=body.action,
+    )
+    await asyncio.to_thread(RUNS.audit, actor, 'response.authorize', incident_id, {'action': body.action})
+    return {'success': True, 'incident': saved}
+
+
+@app.get('/api/devices')
+async def list_devices():
+    states = await asyncio.to_thread(RUNS.get_device_states)
+    out = []
+    for dev in DEVICES.values():
+        dev_id = dev.device_id
+        d = {
+            **dev.__dict__,
+            'id': dev_id,
+            'type': dev.device_type,
+        }
+        if dev_id in states:
+            d['status'] = states[dev_id]['status']
+            d['isolated_by'] = states[dev_id].get('isolated_by')
+        else:
+            d['status'] = 'Online'
+        out.append(d)
+    return {'devices': out, 'states': states}
+
+
+@app.post('/api/devices/{device_id}/isolate')
+async def isolate_device(device_id: str, body: DeviceIsolatePayload, request: Request):
+    actor = body.requested_by or request.state.principal.key_id
+    saved = await asyncio.to_thread(RUNS.set_device_state, device_id, 'Isolated', actor)
+    await asyncio.to_thread(RUNS.audit, actor, 'device.isolate', device_id, {'status': 'Isolated'})
+    return {'success': True, 'device': saved}
+
+
+@app.get('/api/settings')
+async def get_settings():
+    return {'settings': await asyncio.to_thread(RUNS.get_soc_settings)}
+
+
+@app.put('/api/settings')
+async def update_settings(body: SocSettingsPayload, request: Request):
+    patch = {k: v for k, v in body.model_dump().items() if v is not None}
+    saved = await asyncio.to_thread(RUNS.save_soc_settings, patch)
+    await asyncio.to_thread(RUNS.audit, request.state.principal.key_id, 'settings.update', 'soc_settings', patch)
+    return {'settings': saved}

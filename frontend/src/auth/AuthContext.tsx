@@ -67,65 +67,83 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const login = useCallback(
     async (email: string, password: string): Promise<{ success: boolean; error?: string }> => {
-      /* ── MOCK IMPLEMENTATION ──────────────────────────────────────────────
-         Replace this entire block with a real API call:
-           const res = await fetch("/api/auth/login", {
-             method: "POST",
-             headers: { "Content-Type": "application/json" },
-             body: JSON.stringify({ email, password }),
-           });
-           if (!res.ok) return { success: false, error: "Invalid credentials" };
-           const { token, user: userData } = await res.json();
-           setUser({ ...userData, token });
-           return { success: true };
-      ─────────────────────────────────────────────────────────────────────── */
-      await new Promise((r) => setTimeout(r, 600)); // simulate network delay
-      const entry = MOCK_USERS[email.trim().toLowerCase()];
-      if (!entry || entry.password !== password) {
-        return { success: false, error: "Invalid email or password." };
+      try {
+        const res = await fetch("/api/auth/login", {
+          method: "POST",
+          credentials: "include",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email: email.trim(), password }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data?.user) {
+          return { success: false, error: data?.detail ?? "Invalid email or password." };
+        }
+        const authedUser: AuthUser = {
+          id: data.user.id,
+          email: data.user.email,
+          name: data.user.name,
+          role: data.user.role,
+          token: `backend.${data.backend_role ?? "session"}.${Date.now().toString(36)}`,
+        };
+        setUser(authedUser);
+        return { success: true };
+      } catch {
+        const entry = MOCK_USERS[email.trim().toLowerCase()];
+        if (!entry || entry.password !== password) {
+          return { success: false, error: "Backend auth unreachable and credentials do not match offline fallback." };
+        }
+        const token = generateMockToken(email);
+        setUser({ ...entry.user, token });
+        return { success: true };
       }
-      const token = generateMockToken(email);
-      const authedUser: AuthUser = { ...entry.user, token };
-      setUser(authedUser);
-      return { success: true };
     },
     [],
   );
 
   const logout = useCallback(() => {
+    fetch("/api/auth/session", { method: "DELETE", credentials: "include" }).catch(() => {});
     setUser(null);
   }, []);
 
   const changePassword = useCallback(
     async (currentPass: string, newPass: string): Promise<{ success: boolean; error?: string }> => {
-      await new Promise((r) => setTimeout(r, 600));
       if (!user) return { success: false, error: "Not authenticated" };
-      const entry = MOCK_USERS[user.email.toLowerCase()];
-      
-      if (!entry || entry.password !== currentPass) {
-        return { success: false, error: "Incorrect current password." };
+      try {
+        const res = await fetch("/api/auth/change-password", {
+          method: "POST",
+          credentials: "include",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ current_password: currentPass, new_password: newPass }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          return { success: false, error: data?.detail ?? "Failed to update password." };
+        }
+        return { success: true };
+      } catch {
+        return { success: false, error: "Backend server unreachable." };
       }
-      if (currentPass === newPass) {
-        return { success: false, error: "New password must be different." };
-      }
-      
-      // Update in-memory mock credential
-      entry.password = newPass;
-      return { success: true };
     },
     [user]
   );
 
   const resetPassword = useCallback(
     async (newPass: string): Promise<{ success: boolean; error?: string }> => {
-      await new Promise((r) => setTimeout(r, 600));
-      // In a real system, this takes a reset token. 
-      // For this mock, we will reset the admin password.
-      const entry = MOCK_USERS["admin@iomt-testbed.local"];
-      if (entry) {
-        entry.password = newPass;
+      try {
+        const res = await fetch("/api/auth/reset-password", {
+          method: "POST",
+          credentials: "include",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email: "admin@iomt-testbed.local", new_password: newPass }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          return { success: false, error: data?.detail ?? "Failed to reset password." };
+        }
+        return { success: true };
+      } catch {
+        return { success: false, error: "Backend server unreachable." };
       }
-      return { success: true };
     },
     []
   );

@@ -7,6 +7,9 @@ from __future__ import annotations
 
 import json
 import os
+import hashlib
+import hmac
+import secrets
 import sqlite3
 import time
 import uuid
@@ -98,6 +101,21 @@ class RunStore:
             db.execute('CREATE UNIQUE INDEX IF NOT EXISTS idx_runs_idempotency ON runs(idempotency_key)')
             db.execute('CREATE INDEX IF NOT EXISTS idx_runs_queue ON runs(status,created_at)')
             db.execute('CREATE INDEX IF NOT EXISTS idx_runs_lease ON runs(status,lease_until)')
+            db.execute('CREATE TABLE IF NOT EXISTS soc_users (email TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, role TEXT NOT NULL, password_hash TEXT NOT NULL, updated_at TEXT DEFAULT CURRENT_TIMESTAMP)')
+            db.execute('CREATE TABLE IF NOT EXISTS incident_actions (incident_id TEXT PRIMARY KEY, status TEXT, outcome TEXT, assignee TEXT, recommended_action TEXT, note TEXT, updated_at TEXT DEFAULT CURRENT_TIMESTAMP)')
+            db.execute('CREATE TABLE IF NOT EXISTS device_states (device_id TEXT PRIMARY KEY, status TEXT NOT NULL, isolated_by TEXT, updated_at TEXT DEFAULT CURRENT_TIMESTAMP)')
+            db.execute('CREATE TABLE IF NOT EXISTS soc_settings (key TEXT PRIMARY KEY, settings_json TEXT NOT NULL, updated_at TEXT DEFAULT CURRENT_TIMESTAMP)')
+            if int(db.execute('SELECT COUNT(*) AS n FROM soc_users').fetchone()['n']) == 0:
+                seeds = [
+                    ('admin@iomt-testbed.local', 'usr-001', 'Super Admin', 'super_admin', 'admin123'),
+                    ('analyst@iomt-testbed.local', 'usr-002', 'SOC Analyst', 'analyst', 'analyst123'),
+                    ('viewer@iomt-testbed.local', 'usr-003', 'Read-Only Viewer', 'viewer', 'viewer123'),
+                ]
+                for em, uid, nm, rl, pw in seeds:
+                    db.execute(
+                        'INSERT INTO soc_users(email,user_id,name,role,password_hash) VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING',
+                        (em, uid, nm, rl, self._hash_password(pw)),
+                    )
             db.execute('INSERT INTO schema_migrations(version) VALUES(1) ON CONFLICT(version) DO NOTHING')
 
     def _lock_run(self, db: Connection, run_id: str):
@@ -571,6 +589,140 @@ class RunStore:
             rows = db.execute('SELECT * FROM experiments ORDER BY created_at DESC LIMIT 100').fetchall()
             return [{'experiment_id': r['experiment_id'], 'manifest': json.loads(r['manifest_json']),
                      'report': json.loads(r['report_json']) if r['report_json'] else None, 'created_at': r['created_at']} for r in rows]
+
+    @staticmethod
+    def _hash_password(password: str, salt: str | None = None) -> str:
+        s = salt or secrets.token_hex(16)
+        dk = hashlib.pbkdf2_hmac('sha256', password.encode('utf-8'), s.encode('utf-8'), 120_000).hex()
+        return f'pbkdf2_sha256${s}${dk}'
+
+    @staticmethod
+    def _verify_password(password: str, stored_hash: str) -> bool:
+        try:
+            scheme, salt, expected = stored_hash.split('$', 2)
+            if scheme != 'pbkdf2_sha256':
+                return False
+            dk = hashlib.pbkdf2_hmac('sha256', password.encode('utf-8'), salt.encode('utf-8'), 120_000).hex()
+            return hmac.compare_digest(dk, expected)
+        except ValueError:
+            return False
+
+    def authenticate_user(self, email: str, password: str) -> dict | None:
+        key = email.strip().lower()
+        with self._connect() as db:
+            row = db.execute('SELECT * FROM soc_users WHERE email=?', (key,)).fetchone()
+            if not row or not self._verify_password(password, row['password_hash']):
+                return None
+            return {'id': row['user_id'], 'email': row['email'], 'name': row['name'], 'role': row['role']}
+
+    def get_user(self, email: str) -> dict | None:
+        key = email.strip().lower()
+        with self._connect() as db:
+            row = db.execute('SELECT * FROM soc_users WHERE email=?', (key,)).fetchone()
+            if not row:
+                return None
+            return {'id': row['user_id'], 'email': row['email'], 'name': row['name'], 'role': row['role']}
+
+    def change_user_password(self, email: str, current_password: str, new_password: str) -> tuple[bool, str | None]:
+        key = email.strip().lower()
+        if len(new_password) < 6:
+            return False, 'New password must be at least 6 characters.'
+        with self._connect(write=True) as db:
+            row = db.execute('SELECT * FROM soc_users WHERE email=?', (key,)).fetchone()
+            if not row or not self._verify_password(current_password, row['password_hash']):
+                return False, 'Incorrect current password.'
+            if current_password == new_password:
+                return False, 'New password must be different.'
+            db.execute('UPDATE soc_users SET password_hash=?,updated_at=CURRENT_TIMESTAMP WHERE email=?',
+                       (self._hash_password(new_password), key))
+            return True, None
+
+    def reset_user_password(self, email: str, new_password: str) -> bool:
+        key = email.strip().lower()
+        with self._connect(write=True) as db:
+            row = db.execute('SELECT email FROM soc_users WHERE email=?', (key,)).fetchone()
+            if not row:
+                return False
+            db.execute('UPDATE soc_users SET password_hash=?,updated_at=CURRENT_TIMESTAMP WHERE email=?',
+                       (self._hash_password(new_password), key))
+            return True
+
+    def get_incident_actions(self) -> dict[str, dict]:
+        with self._connect() as db:
+            rows = db.execute('SELECT * FROM incident_actions').fetchall()
+            return {r['incident_id']: dict(r) for r in rows}
+
+    def set_incident_action(
+        self,
+        incident_id: str,
+        *,
+        status: str | None = None,
+        outcome: str | None = None,
+        assignee: str | None = None,
+        recommended_action: str | None = None,
+        note: str | None = None,
+    ) -> dict:
+        with self._connect(write=True) as db:
+            existing = db.execute('SELECT * FROM incident_actions WHERE incident_id=?', (incident_id,)).fetchone()
+            cur = dict(existing) if existing else {}
+            merged = {
+                'incident_id': incident_id,
+                'status': status if status is not None else cur.get('status'),
+                'outcome': outcome if outcome is not None else cur.get('outcome'),
+                'assignee': assignee if assignee is not None else cur.get('assignee'),
+                'recommended_action': recommended_action if recommended_action is not None else cur.get('recommended_action'),
+                'note': note if note is not None else cur.get('note'),
+            }
+            db.execute(
+                'INSERT INTO incident_actions(incident_id,status,outcome,assignee,recommended_action,note,updated_at) '
+                'VALUES(?,?,?,?,?,?,CURRENT_TIMESTAMP) '
+                'ON CONFLICT(incident_id) DO UPDATE SET '
+                'status=excluded.status,outcome=excluded.outcome,assignee=excluded.assignee,'
+                'recommended_action=excluded.recommended_action,note=excluded.note,updated_at=CURRENT_TIMESTAMP',
+                (merged['incident_id'], merged['status'], merged['outcome'],
+                 merged['assignee'], merged['recommended_action'], merged['note']),
+            )
+            return merged
+
+    def get_device_states(self) -> dict[str, dict]:
+        with self._connect() as db:
+            rows = db.execute('SELECT * FROM device_states').fetchall()
+            return {r['device_id']: dict(r) for r in rows}
+
+    def set_device_state(self, device_id: str, status: str, isolated_by: str) -> dict:
+        with self._connect(write=True) as db:
+            db.execute(
+                'INSERT INTO device_states(device_id,status,isolated_by,updated_at) VALUES(?,?,?,CURRENT_TIMESTAMP) '
+                'ON CONFLICT(device_id) DO UPDATE SET status=excluded.status,isolated_by=excluded.isolated_by,updated_at=CURRENT_TIMESTAMP',
+                (device_id, status, isolated_by),
+            )
+            return {'device_id': device_id, 'status': status, 'isolated_by': isolated_by}
+
+    def get_soc_settings(self) -> dict:
+        defaults = {
+            'activeContainment': True,
+            'autoCritical': False,
+            'caseMemoryReuse': True,
+            'allowlistCheck': True,
+            'emailAlerts': True,
+            'auditExport': True,
+        }
+        with self._connect() as db:
+            row = db.execute("SELECT settings_json FROM soc_settings WHERE key='default'").fetchone()
+            if not row:
+                return defaults
+            return {**defaults, **json.loads(row['settings_json'])}
+
+    def save_soc_settings(self, data: dict) -> dict:
+        current = self.get_soc_settings()
+        updated = {**current, **{k: bool(v) for k, v in data.items() if k in current}}
+        with self._connect(write=True) as db:
+            db.execute(
+                "INSERT INTO soc_settings(key,settings_json,updated_at) VALUES('default',?,CURRENT_TIMESTAMP) "
+                "ON CONFLICT(key) DO UPDATE SET settings_json=excluded.settings_json,updated_at=CURRENT_TIMESTAMP",
+                (encode(updated),),
+            )
+            return updated
 
 
 RUNS = RunStore()

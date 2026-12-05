@@ -179,7 +179,9 @@ class Settings:
     #: configured in vite.config.ts, 5173/5178 are the plain Vite defaults
     cors_origins: tuple[str, ...] = (
         "http://localhost:5173",
+        "http://127.0.0.1:5173",
         "http://localhost:5178",
+        "http://127.0.0.1:5178",
         "http://localhost:8443",
         "http://127.0.0.1:8443",
     )

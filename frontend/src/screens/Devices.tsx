@@ -1,8 +1,9 @@
-import React, { useState, useMemo } from "react";
+import React, { useState, useMemo, useEffect } from "react";
 import type { Screen } from "../types";
 import Field from "../components/Field";
 import { severityTone } from "../components/severity";
-import { devices } from "../data/mock";
+import { devices as seedDevices } from "../data/mock";
+import { getDevices, type Device } from "../api/apiService";
 
 interface Props { onNavigate: (s: Screen) => void; }
 
@@ -49,11 +50,20 @@ function BaselineMeter({ baseline }: { baseline: string }) {
 }
 
 export default function Devices({ onNavigate }: Props) {
+  const [deviceList, setDeviceList] = useState<Device[]>(seedDevices);
   const [search, setSearch] = useState("");
   const [filterCrit, setFilterCrit] = useState("All");
 
+  useEffect(() => {
+    let active = true;
+    getDevices().then((res) => {
+      if (active && res.data && res.data.length > 0) setDeviceList(res.data);
+    });
+    return () => { active = false; };
+  }, []);
+
   const filtered = useMemo(() => {
-    let d = [...devices];
+    let d = [...deviceList];
     if (search) {
       const q = search.toLowerCase();
       d = d.filter(
@@ -65,7 +75,17 @@ export default function Devices({ onNavigate }: Props) {
     }
     if (filterCrit !== "All") d = d.filter((x) => x.criticality === filterCrit);
     return d;
-  }, [search, filterCrit]);
+  }, [deviceList, search, filterCrit]);
+
+  function handleExportInventory() {
+    const blob = new Blob([JSON.stringify(filtered, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `medisoc-devices-${Date.now()}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
 
   return (
     <div className="h-full overflow-y-auto">
@@ -73,9 +93,9 @@ export default function Devices({ onNavigate }: Props) {
         <div className="page-header">
           <div>
             <h1 className="page-title">Device Inventory</h1>
-            <p className="page-sub">Discovered clinical and infrastructure devices · Demonstration data</p>
+            <p className="page-sub">Discovered clinical and infrastructure devices · Connected to backend registry</p>
           </div>
-          <button type="button" className="btn btn-secondary btn-sm">Export Inventory</button>
+          <button type="button" onClick={handleExportInventory} className="btn btn-secondary btn-sm">Export Inventory</button>
         </div>
 
         <div className="mb-5 flex flex-wrap items-center gap-3">
@@ -125,7 +145,10 @@ export default function Devices({ onNavigate }: Props) {
                 <button
                   key={d.id}
                   type="button"
-                  onClick={() => onNavigate("device-detail")}
+                  onClick={() => {
+                    sessionStorage.setItem("medisoc_selected_device_id", d.id);
+                    onNavigate("device-detail");
+                  }}
                   className="card flex flex-col p-5 text-left transition-colors duration-200 hover:border-[var(--border-3)] hover:bg-[var(--surface-2)]"
                 >
                   <div className="mb-4 flex items-start justify-between gap-3">

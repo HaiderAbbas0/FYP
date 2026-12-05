@@ -6,11 +6,12 @@ import MemoryTiersPanel from "../components/agents/MemoryTiers";
 import Button from "../components/ui/Button";
 import Badge, { OutcomeBadge, RouteBadge } from "../components/ui/Badge";
 import { useSimRun } from "../agents/engine";
+import { getApiBase } from "../agents/api";
 import { MODEL_CARD, REPLAYS, SCENARIOS, THRESHOLDS, scenarioByKey } from "../agents/scenarios";
 import { NODE_BY_ID, PLANNER } from "../agents/graph";
 import { NO_FAULTS, type CacheStats, type FaultFlags, type NodeId, type SimEvent } from "../agents/types";
 
-const API_BASE = (import.meta.env.VITE_API_BASE_URL as string | undefined) ?? (import.meta.env.VITE_API_BASE as string | undefined) ?? "http://localhost:8099";
+const API_BASE = getApiBase();
 
 const FAULTS: Array<{ key: keyof FaultFlags; label: string; hint: string }> = [
   { key: "llmDown", label: "LLM provider down", hint: "Every key in every provider pool fails" },
@@ -26,10 +27,12 @@ const LEVEL_COLOR: Record<string, string> = {
 
 interface ProviderHealth { name: string; model: string; keys_total: number; keys_available: number }
 interface ModelCard {
-  model_type?: string; n_estimators?: number; n_features?: number;
+  model_type?: string; model_name?: string; n_estimators?: number;
+  n_features?: number; feature_count?: number;
   attack_scope?: string[]; dataset?: string; test_roc_auc?: number;
   detect_threshold?: number;
-  top_importances?: Array<{ feature: string; importance: number }>;
+  top_importances?: Array<{ feature: string; importance?: number }>;
+  top_features?: string[];
 }
 
 interface Health {
@@ -63,18 +66,20 @@ export default function AgentSimulation() {
   const [selected, setSelected] = useState<NodeId | null>("planner");
   const [tab, setTab] = useState<"stream" | "agent" | "memory" | "resilience">("stream");
   const [mode, setMode] = useState<"mock" | "live">("mock");
-  const [sourceMode, setSourceMode] = useState<"fixture" | "capture_replay">("fixture");
+  const [sourceMode, setSourceMode] = useState<"fixture" | "capture_replay">("capture_replay");
   const [health, setHealth] = useState<Health | null>(null);
+  const [liveModelCard, setLiveModelCard] = useState<ModelCard | null>(null);
   const [cache, setCache] = useState<CacheStats | null>(null);
   const [healthErr, setHealthErr] = useState<string | null>(null);
   const { state, startMock, startLive, cancelLive, reset } = useSimRun();
   const logRef = useRef<HTMLDivElement>(null);
+  const userToggledMode = useRef(false);
 
   const meta = scenarioByKey(scenario);
   const running = state.status === "running";
-  const expectedWindows = REPLAYS.scenarios[scenario]?.replay.windows ?? 12;
+  const expectedWindows = REPLAYS.scenarios[scenario]?.replay.windows ?? 8;
   const probeUrl = mode === "live" ? `${API_BASE}/gateway/health` : "/gateway/health";
-  const modelCard = MODEL_CARD as ModelCard;
+  const modelCard = liveModelCard ?? (MODEL_CARD as ModelCard);
 
   // -- backend health -------------------------------------------------------
   const probe = useCallback(async () => {
@@ -83,11 +88,18 @@ export default function AgentSimulation() {
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       setHealth(await r.json());
       setHealthErr(null);
+      if (!userToggledMode.current) {
+        setMode("live");
+      }
       try {
-        const c = await fetch(`${API_BASE}/api/memory/cache`, { credentials: "include", signal: AbortSignal.timeout(4000) });
+        const [c, m] = await Promise.all([
+          fetch(`${API_BASE}/api/memory/cache`, { credentials: "include", signal: AbortSignal.timeout(4000) }),
+          fetch(`${API_BASE}/api/detector/multiclass/info`, { credentials: "include", signal: AbortSignal.timeout(4000) }),
+        ]);
         if (c.ok) setCache(await c.json());
+        if (m.ok) setLiveModelCard(await m.json());
       } catch {
-        /* cache state is informational; a failure here must not blank the runtime bar */
+        /* cache and card metadata are informational; a failure here must not blank the runtime bar */
       }
     } catch (e) {
       setHealth(null);
@@ -152,7 +164,7 @@ export default function AgentSimulation() {
                 const on = mode === m;
                 const disabled = running || (m === "live" && !health);
                 return (
-                  <button key={m} disabled={disabled} onClick={() => { setMode(m); reset(); }}
+                  <button key={m} disabled={disabled} onClick={() => { userToggledMode.current = true; setMode(m); reset(); }}
                     title={m === "live" ? (health ? `Streaming from ${API_BASE}` : `Agent runtime unreachable at ${API_BASE}`) : "Deterministic local replay — no backend needed"}
                     className={`mono text-[13px] px-3 py-1 rounded-[6px] disabled:opacity-35 ${on ? "bg-[#1E241F] text-[#B6FF3B]" : "text-[#8A918A]"}`}>
                     {m === "mock" ? "Illustration" : "Backend"}
@@ -226,25 +238,26 @@ export default function AgentSimulation() {
         <div className="mt-3 pt-3 border-t border-[#1E241F] flex items-center justify-between gap-4 flex-wrap">
           <div className="flex items-center gap-3">
             <span className="w-2 h-2 rounded-full bg-[#22C55E]" />
-            <span className="text-[15px] font-semibold text-[#E8EDE9]">Reference capture model (requires artifacts)</span>
+            <span className="text-[15px] font-semibold text-[#E8EDE9]">Active capture model (PCAP joblib bundle)</span>
             <span className="mono text-[12px] text-[#8A918A]">
-              {modelCard.model_type} · {modelCard.n_estimators} trees · {modelCard.n_features} features
+              {modelCard.model_type ?? modelCard.model_name}
+              {modelCard.n_estimators != null ? ` · ${modelCard.n_estimators} trees` : ""} · {modelCard.n_features ?? modelCard.feature_count} features
             </span>
             <Badge variant="outline">{(modelCard.attack_scope ?? []).join(" vs ")}</Badge>
           </div>
           <div className="flex items-center gap-5">
             <div className="text-right">
               <div className="mono text-[11px] uppercase tracking-wider text-[#4A5249]">dataset</div>
-              <div className="mono text-[13px] text-[#E8EDE9]">CICIoMT2024</div>
+              <div className="mono text-[13px] text-[#E8EDE9]">{modelCard.dataset ?? "CICIoMT2024 PCAPs"}</div>
             </div>
             <div className="text-right">
               <div className="mono text-[11px] uppercase tracking-wider text-[#4A5249]">held-out roc-auc</div>
-              <div className="mono text-[13px] text-[#B6FF3B]">{modelCard.test_roc_auc}</div>
+              <div className="mono text-[13px] text-[#B6FF3B]">{modelCard.test_roc_auc ?? "—"}</div>
             </div>
             <div className="text-right border-l border-[#242924] pl-5">
               <div className="mono text-[11px] uppercase tracking-wider text-[#4A5249]">top features</div>
               <div className="mono text-[13px] text-[#E8EDE9]">
-                {(modelCard.top_importances ?? []).slice(0, 3).map((f) => f.feature).join(", ")}
+                {(modelCard.top_importances?.map((f) => f.feature) ?? modelCard.top_features ?? []).slice(0, 3).join(", ")}
               </div>
             </div>
           </div>

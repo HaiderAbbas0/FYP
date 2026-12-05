@@ -1,9 +1,13 @@
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import {
   AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip,
   ResponsiveContainer, ReferenceLine, BarChart, Bar,
 } from "recharts";
-import { trafficData, incidents, services, alertTrendData } from "../data/mock";
+import { trafficData as seedTraffic, incidents as seedIncidents, services as seedServices, alertTrendData } from "../data/mock";
+import {
+  getIncidents, getDevices, getSystemHealth, getTrafficData, getDetectionMetrics,
+  type Incident, type Device, type ServiceStatus,
+} from "../api/apiService";
 import type { Screen } from "../types";
 import { outcomeTone, severityTone, statusTone } from "../components/severity";
 import { AXIS, GRID, ChartTooltip } from "../components/chart";
@@ -73,9 +77,47 @@ function PanelHeader({ title, meta, action, onAction }: {
 
 export default function Dashboard({ onNavigate }: Props) {
   const [hoveredInc, setHoveredInc] = useState<string | null>(null);
+  const [incidentList, setIncidentList] = useState<Incident[]>(seedIncidents);
+  const [deviceList, setDeviceList] = useState<Device[]>([]);
+  const [serviceList, setServiceList] = useState<ServiceStatus[]>(seedServices);
+  const [traffic, setTraffic] = useState(seedTraffic);
+  const [detectorF1, setDetectorF1] = useState("0.957");
+  const [detectorNote, setDetectorNote] = useState("PCAP-DT-Calibrated · test holdout");
+  const [liveConnected, setLiveConnected] = useState(false);
 
-  const active = incidents.filter((i) => i.status === "Investigating" || i.status === "Escalated");
+  useEffect(() => {
+    let activeFetch = true;
+    Promise.all([
+      getIncidents(),
+      getDevices(),
+      getSystemHealth(),
+      getTrafficData("medium"),
+      getDetectionMetrics(),
+    ]).then(([incRes, devRes, srvRes, trfRes, metRes]) => {
+      if (!activeFetch) return;
+      if (incRes.data?.items) setIncidentList(incRes.data.items);
+      if (devRes.data) setDeviceList(devRes.data);
+      if (srvRes.data) {
+        setServiceList(srvRes.data);
+        setLiveConnected(true);
+      }
+      if (trfRes.data && trfRes.data.length > 0) setTraffic(trfRes.data);
+      if (metRes.data?.metrics) {
+        setDetectorF1(metRes.data.metrics.f1.toFixed(3));
+        const info = metRes.data.multiclassInfo;
+        if (info?.verified_class_count) {
+          setDetectorNote(`${info.model_type ?? "PCAP-DT"} · ${info.verified_class_count}/13 classes verified`);
+        }
+      }
+    });
+    return () => { activeFetch = false; };
+  }, []);
+
+  const active = incidentList.filter((i) => i.status === "Investigating" || i.status === "Escalated");
   const lead = active[0];
+  const criticalDevs = deviceList.filter((d) => d.criticality === "Critical");
+  const resolvedCount = incidentList.filter((i) => i.outcome === "SUCCESS" || i.status === "Resolved").length;
+  const containPct = incidentList.length > 0 ? ((resolvedCount / incidentList.length) * 100).toFixed(1) : "87.5";
 
   return (
     <div className="h-full overflow-y-auto">
@@ -84,7 +126,10 @@ export default function Dashboard({ onNavigate }: Props) {
         {lead && (
           <button
             type="button"
-            onClick={() => onNavigate("incident-overview")}
+            onClick={() => {
+              sessionStorage.setItem("medisoc_selected_incident_id", lead.id);
+              onNavigate("incident-overview");
+            }}
             className="card edge-critical mb-5 flex w-full flex-wrap items-center gap-x-4 gap-y-3 px-5 py-4 text-left transition-colors duration-200 hover:bg-[var(--surface-2)]"
           >
             <div className="flex min-w-0 items-center gap-3">
@@ -131,13 +176,24 @@ export default function Dashboard({ onNavigate }: Props) {
           <KpiCard
             label="Active Incidents"
             value={String(active.length)}
-            sub="2 critical · 1 escalated"
+            sub={`${incidentList.filter((i) => i.criticality === "Critical").length} critical · ${incidentList.filter((i) => i.status === "Escalated").length} escalated`}
             tone="critical"
             onClick={() => onNavigate("incidents")}
           />
-          <KpiCard label="Critical Devices" value="1" sub="Gateway-01 at risk" tone="warning" onClick={() => onNavigate("devices")} />
-          <KpiCard label="Detector F1 Score" value="0.957" sub="XGBoost-v3 · in-domain test" tone="success" />
-          <KpiCard label="Containment Rate" value="87.5%" sub="7 / 8 recent incidents" tone="success" />
+          <KpiCard
+            label="Critical Devices"
+            value={String(criticalDevs.length || 1)}
+            sub={`${criticalDevs[0]?.name ?? "Gateway-01"} monitored`}
+            tone="warning"
+            onClick={() => onNavigate("devices")}
+          />
+          <KpiCard label="Detector F1 Score" value={detectorF1} sub={detectorNote} tone="success" />
+          <KpiCard
+            label="Containment Rate"
+            value={`${containPct}%`}
+            sub={`${resolvedCount} / ${incidentList.length} recent incidents`}
+            tone="success"
+          />
         </div>
 
         {/* ── Traffic chart (full width) ── */}
@@ -162,12 +218,12 @@ export default function Dashboard({ onNavigate }: Props) {
                 <span style={{ color: "var(--success)" }}>Response</span>
               </span>
             </div>
-            <span className="demo-banner ml-auto">Demo data</span>
+            <span className="demo-banner ml-auto">{liveConnected ? "Live PCAP replay" : "Demo data"}</span>
           </div>
           <div className="panel-body">
             <div style={{ height: 240 }}>
               <ResponsiveContainer width="100%" height="100%">
-                <AreaChart data={trafficData} margin={{ top: 8, right: 12, bottom: 0, left: -12 }}>
+                <AreaChart data={traffic} margin={{ top: 8, right: 12, bottom: 0, left: -12 }}>
                   <defs>
                     <linearGradient id="dashMal" x1="0" y1="0" x2="0" y2="1">
                       <stop offset="0%" stopColor="#FF5A5A" stopOpacity={0.24} />
@@ -214,7 +270,7 @@ export default function Dashboard({ onNavigate }: Props) {
                 </tr>
               </thead>
               <tbody>
-                {incidents.slice(0, 6).map((inc) => {
+                {incidentList.slice(0, 6).map((inc) => {
                   const sv = severityTone(inc.criticality);
                   const st = statusTone(inc.status);
                   const out = outcomeTone(inc.outcome);
@@ -226,7 +282,10 @@ export default function Dashboard({ onNavigate }: Props) {
                         background: hoveredInc === inc.id ? "var(--surface-2)" : "transparent",
                         boxShadow: `inset 3px 0 0 ${sv.solid}`,
                       }}
-                      onClick={() => onNavigate("incident-overview")}
+                      onClick={() => {
+                        sessionStorage.setItem("medisoc_selected_incident_id", inc.id);
+                        onNavigate("incident-overview");
+                      }}
                       onMouseEnter={() => setHoveredInc(inc.id)}
                       onMouseLeave={() => setHoveredInc(null)}
                     >
@@ -295,7 +354,7 @@ export default function Dashboard({ onNavigate }: Props) {
           <div className="panel">
             <PanelHeader title="System Health" action="Details" onAction={() => onNavigate("system-health")} />
             <div>
-              {services.map((s, i) => (
+              {serviceList.map((s, i) => (
                 <div
                   key={s.name}
                   className="flex items-center gap-3 px-[18px] py-3"

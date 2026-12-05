@@ -1,7 +1,8 @@
-import React from "react";
+import React, { useState, useEffect } from "react";
 import type { Screen } from "../types";
 import { OutcomeBadge } from "../components/ui/Badge";
 import Button from "../components/ui/Button";
+import { getCases, type Case } from "../api/apiService";
 
 interface Props { onNavigate: (s: Screen) => void; }
 
@@ -35,10 +36,47 @@ const METRICS = [
 const TAGS = ["MQTT", "DDoS", "Gateway", "Critical", "Rate Limiting", "Multi-Source"];
 
 export default function CaseDetail({ onNavigate }: Props) {
-  const reliability = 84;
-  const successCount = 10;
-  const partialCount = 1;
-  const total = 12;
+  const [selectedCase, setSelectedCase] = useState<Case | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    const pickedId = sessionStorage.getItem("medisoc_selected_case_id");
+    getCases().then((res) => {
+      if (!active || !res.data?.length) return;
+      const found = res.data.find((c) => c.id === pickedId) ?? res.data[0];
+      setSelectedCase(found);
+    });
+    return () => { active = false; };
+  }, []);
+
+  const reliability = selectedCase?.reliability ?? 84;
+  const total = selectedCase?.uses ?? 12;
+  const successCount = selectedCase?.outcome === "SUCCESS" ? Math.max(1, Math.round((total * reliability) / 100)) : 10;
+  const partialCount = Math.max(0, total - successCount);
+
+  const summaryRows = selectedCase
+    ? [
+        { label: "Attack Vector", value: selectedCase.attack },
+        { label: "Attack Mode", value: selectedCase.attackMode ?? "DDoS" },
+        { label: "Device Type", value: selectedCase.deviceType ?? selectedCase.device.split("—")[0].trim() },
+        { label: "Device Criticality", value: selectedCase.criticality ?? "High" },
+        { label: "Recommended Response", value: selectedCase.response },
+        { label: "Executed Response", value: selectedCase.response },
+        { label: "Outcome", value: selectedCase.outcome },
+        { label: "Containment Time", value: selectedCase.containmentTime ?? "14 seconds" },
+      ]
+    : SUMMARY;
+
+  const metricRows = selectedCase
+    ? [
+        { label: "Validated Attempts", value: String(total), color: "var(--text)" },
+        { label: "Successful", value: String(successCount), color: "var(--success)" },
+        { label: "Partial", value: String(partialCount), color: "var(--warning)" },
+        { label: "Failure", value: "0", color: "var(--critical)" },
+        { label: "Harmful", value: "0", color: "var(--text-4)" },
+        { label: "Historical Reliability", value: `${reliability}%`, color: "var(--success)" },
+      ]
+    : METRICS;
 
   return (
     <div className="h-full overflow-y-auto">
@@ -46,11 +84,11 @@ export default function CaseDetail({ onNavigate }: Props) {
         <div className="mb-7 flex flex-wrap items-start justify-between gap-4">
           <div>
             <div className="mb-2 flex items-center gap-3">
-              <span className="mono text-[38px] font-bold leading-none" style={{ color: "var(--violet)" }}>CASE-128</span>
-              <OutcomeBadge value="SUCCESS" />
+              <span className="mono text-[38px] font-bold leading-none" style={{ color: "var(--violet)" }}>{selectedCase?.id ?? "CASE-128"}</span>
+              <OutcomeBadge value={selectedCase?.outcome ?? "SUCCESS"} />
             </div>
             <div className="text-[15px] text-[var(--text-4)]">
-              MQTT DDoS · Gateway — Critical · Validated Experience Record
+              {selectedCase?.attack ?? "MQTT DDoS"} · {selectedCase?.device ?? "Gateway — Critical"} · Validated Experience Record
             </div>
           </div>
           <Button variant="secondary" size="sm" onClick={() => onNavigate("case-memory")}>
@@ -65,7 +103,7 @@ export default function CaseDetail({ onNavigate }: Props) {
                 <h2>Case Summary</h2>
               </div>
               <div className="panel-body grid grid-cols-1 gap-x-6 gap-y-4 sm:grid-cols-2">
-                {SUMMARY.map((r) => (
+                {summaryRows.map((r) => (
                   <div key={r.label} className="border-b pb-2.5" style={{ borderColor: "var(--border)" }}>
                     <div className="t-label mb-1">{r.label}</div>
                     <div className="mono text-[15px] font-medium text-[var(--text)]">{r.value}</div>
@@ -160,7 +198,7 @@ export default function CaseDetail({ onNavigate }: Props) {
                 <h2>Validation Metrics</h2>
               </div>
               <div className="panel-body">
-                {METRICS.map((r, i) => (
+                {metricRows.map((r, i) => (
                   <div
                     key={r.label}
                     className="flex items-center justify-between py-2"

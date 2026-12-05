@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useRef, useEffect } from "react";
 import type { Screen } from "../types";
-import { acknowledgeIncident, escalateIncident } from "../api/apiService";
+import { acknowledgeIncident, escalateIncident, getIncidents, type Incident } from "../api/apiService";
 import ConfirmDialog from "../components/ConfirmDialog";
 import Field from "../components/Field";
 import {
@@ -13,7 +13,7 @@ import {
 
 interface Props { onNavigate: (s: Screen) => void; }
 
-import { incidents } from "../data/mock";
+import { incidents as seedIncidents } from "../data/mock";
 
 type SortKey = "confidence" | "time" | "criticality";
 const PAGE_SIZE = 8;
@@ -47,7 +47,7 @@ function Hl({ text, q }: { text: string; q: string }) {
   );
 }
 
-function RowActions({ incId }: { incId: string }) {
+function RowActions({ incId, onMutated }: { incId: string; onMutated: () => void }) {
   const [ackOpen, setAckOpen] = useState(false);
   const [escOpen, setEscOpen] = useState(false);
   const [ackDone, setAckDone] = useState(false);
@@ -60,6 +60,7 @@ function RowActions({ incId }: { incId: string }) {
     setLoading(false);
     setAckOpen(false);
     setAckDone(true);
+    onMutated();
   }
   async function handleEsc() {
     setLoading(true);
@@ -67,6 +68,7 @@ function RowActions({ incId }: { incId: string }) {
     setLoading(false);
     setEscOpen(false);
     setEscDone(true);
+    onMutated();
   }
 
   return (
@@ -135,6 +137,7 @@ function RowActions({ incId }: { incId: string }) {
 }
 
 export default function Incidents({ onNavigate }: Props) {
+  const [incidentList, setIncidentList] = useState<Incident[]>(seedIncidents);
   const [search, setSearch] = useState("");
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [filterCrit, setFilterCrit] = useState("All");
@@ -145,6 +148,16 @@ export default function Incidents({ onNavigate }: Props) {
   const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
   const [page, setPage] = useState(0);
   const searchRef = useRef<HTMLDivElement>(null);
+
+  const refreshIncidents = () => {
+    getIncidents().then((res) => {
+      if (res.data?.items) setIncidentList(res.data.items);
+    });
+  };
+
+  useEffect(() => {
+    refreshIncidents();
+  }, []);
 
   useEffect(() => {
     function handler(e: MouseEvent) {
@@ -165,7 +178,7 @@ export default function Incidents({ onNavigate }: Props) {
   const previewResults = useMemo(() => {
     if (!search) return [];
     const q = search.toLowerCase();
-    return incidents
+    return incidentList
       .filter(
         (x) =>
           x.id.toLowerCase().includes(q) ||
@@ -174,10 +187,10 @@ export default function Incidents({ onNavigate }: Props) {
           x.type.toLowerCase().includes(q),
       )
       .slice(0, 5);
-  }, [search]);
+  }, [incidentList, search]);
 
   const filtered = useMemo(() => {
-    let d = [...incidents];
+    let d = [...incidentList];
     if (search) {
       const q = search.toLowerCase();
       d = d.filter(
@@ -189,7 +202,7 @@ export default function Incidents({ onNavigate }: Props) {
       );
     }
     if (filterCrit !== "All") d = d.filter((x) => x.criticality === filterCrit);
-    if (filterStatus !== "All") d = d.filter((x) => x.status === filterStatus);
+    if (filterStatus !== "All") d = d.filter((x) => (x.status ?? "Resolved") === filterStatus);
     if (filterRoute !== "All") d = d.filter((x) => x.route === filterRoute);
     if (filterOutcome !== "All") d = d.filter((x) => x.outcome === filterOutcome);
     d.sort((a, b) => {
@@ -200,7 +213,7 @@ export default function Incidents({ onNavigate }: Props) {
       return sortDir === "asc" ? cmp : -cmp;
     });
     return d;
-  }, [search, filterCrit, filterStatus, filterRoute, filterOutcome, sortKey, sortDir]);
+  }, [incidentList, search, filterCrit, filterStatus, filterRoute, filterOutcome, sortKey, sortDir]);
 
   const pageItems = filtered.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
   const totalPages = Math.ceil(filtered.length / PAGE_SIZE);
@@ -546,7 +559,10 @@ export default function Incidents({ onNavigate }: Props) {
                         key={inc.id}
                         className="group cursor-pointer"
                         style={{ boxShadow: `inset 3px 0 0 ${sv.solid}` }}
-                        onClick={() => onNavigate("incident-overview")}
+                        onClick={() => {
+                          sessionStorage.setItem("medisoc_selected_incident_id", inc.id);
+                          onNavigate("incident-overview");
+                        }}
                       >
                         <td>
                           <div className="mono text-[13px] font-semibold text-[var(--text)]">{inc.id}</div>
@@ -582,7 +598,7 @@ export default function Incidents({ onNavigate }: Props) {
                         <td className="font-medium" style={{ color: out.text }}>{out.label}</td>
                         <td className="mono text-[12.5px] text-[var(--text-4)]">{inc.time}</td>
                         <td onClick={(e) => e.stopPropagation()}>
-                          <RowActions incId={inc.id} />
+                          <RowActions incId={inc.id} onMutated={refreshIncidents} />
                         </td>
                       </tr>
                     );

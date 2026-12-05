@@ -14,11 +14,11 @@
     "executed_response": "temp_source_block(300s)",
     "outcome": "SUCCESS",
     "containment_latency_s": 4.2,
-    "reuse_count": 10,
-    "reliability": 0.93,
+    "reuse_count": 9,
+    "reliability": 0.91,
     "confidence": 0.998,
     "created": "2025-04-02T12:20:00Z",
-    "last_validated": "2026-09-09T07:03:56.407373+00:00"
+    "last_validated": "2025-09-06T09:11:00Z"
   },
   {
     "case_id": "CASE-2025-131",
@@ -30,19 +30,16 @@
     "source_cardinality": "few",
     "peak_rate": "20 flows/s",
     "investigation_summary": "Reused CASE-2025-104 structure; only source-cardinality and device-class deltas re-investigated. Adapted the single-IP block into a per-prefix rate limit.",
-    "specialists_used": [
-      "traffic",
-      "history"
-    ],
+    "specialists_used": ["traffic", "history"],
     "recommended_response": "upstream_prefix_ratelimit(180s)",
     "executed_response": "upstream_prefix_ratelimit(180s)",
     "outcome": "SUCCESS",
     "containment_latency_s": 12.8,
-    "reuse_count": 8,
-    "reliability": 0.88,
+    "reuse_count": 7,
+    "reliability": 0.86,
     "confidence": 0.967,
     "created": "2025-06-30T19:12:00Z",
-    "last_validated": "2026-09-09T09:31:06.699154+00:00"
+    "last_validated": "2025-09-07T21:45:00Z"
   },
   {
     "case_id": "CASE-2025-118",
@@ -54,11 +51,7 @@
     "source_cardinality": "few",
     "peak_rate": "20 flows/s",
     "investigation_summary": "Device isolation was executed and DID suppress the flood, but it dropped the gateway's clinical vitals topic for 26s across 14 beds. Rolled back. Isolation is now blacklisted for life-critical device classes.",
-    "specialists_used": [
-      "log",
-      "device",
-      "traffic"
-    ],
+    "specialists_used": ["log", "device", "traffic"],
     "recommended_response": "device_isolate(vlan_quarantine)",
     "executed_response": "device_isolate(vlan_quarantine)",
     "outcome": "HARMFUL",
@@ -79,10 +72,7 @@
     "source_cardinality": "few",
     "peak_rate": "9 flows/s",
     "investigation_summary": "Rate limit alone left residual backlog pressure; legitimate telemetry latency stayed above SLA for 40s after the action.",
-    "specialists_used": [
-      "traffic",
-      "device"
-    ],
+    "specialists_used": ["traffic", "device"],
     "recommended_response": "ingress_rate_limit(300s)",
     "executed_response": "ingress_rate_limit(300s)",
     "outcome": "PARTIAL",
@@ -103,11 +93,7 @@
     "source_cardinality": "distributed",
     "peak_rate": "60 flows/s",
     "investigation_summary": "Traffic Analysis established multi-source distribution; single-IP block would have been ineffective. Threat Intel matched two source prefixes to a known scanning botnet.",
-    "specialists_used": [
-      "traffic",
-      "threat",
-      "log"
-    ],
+    "specialists_used": ["traffic", "threat", "log"],
     "recommended_response": "upstream_prefix_ratelimit + connection_cap",
     "executed_response": "upstream_prefix_ratelimit + connection_cap",
     "outcome": "SUCCESS",
@@ -149,10 +135,7 @@
     "source_cardinality": "single",
     "peak_rate": "15 flows/s",
     "investigation_summary": "Log Analysis confirmed broker session-table saturation immediately after the connect-rate spike. Device Context flagged the gateway as life-critical: isolation not permitted. Threat Intel added no value.",
-    "specialists_used": [
-      "log",
-      "device"
-    ],
+    "specialists_used": ["log", "device"],
     "recommended_response": "upstream_rate_limit(120s) + temp_source_block(300s)",
     "executed_response": "upstream_rate_limit(120s) + temp_source_block(300s)",
     "outcome": "SUCCESS",
@@ -162,77 +145,5 @@
     "confidence": 0.97,
     "created": "2024-11-02T09:14:00Z",
     "last_validated": "2025-08-19T13:02:00Z"
-  },
-  {
-    "case_id": "CASE-F7B0AD",
-    "attack_family": "DoS",
-    "attack_subtype": "TCP-flood",
-    "device_type": "medical-sensor",
-    "device_criticality": "Low",
-    "behavioral_signature": "No specialist evidence available.",
-    "source_cardinality": "unknown",
-    "peak_rate": "0.0k pkt/s",
-    "investigation_summary": "No specialist evidence available.",
-    "specialists_used": [],
-    "recommended_response": "upstream_rate_limit(300s)",
-    "executed_response": "upstream_rate_limit(300s)",
-    "outcome": "SUCCESS",
-    "containment_latency_s": 14.51,
-    "reuse_count": 0,
-    "reliability": 0.5,
-    "confidence": 0.9996,
-    "created": "2026-09-09T07:03:56.406380+00:00",
-    "last_validated": "2026-09-09T07:03:56.406380+00:00"
-  },
-  {
-    "case_id": "CASE-011B2B",
-    "attack_family": "DoS",
-    "attack_subtype": "TCP-flood",
-    "device_type": "patient-monitor-gateway",
-    "device_criticality": "Critical",
-    "behavioral_signature": "The detector flagged a high\u2011confidence TCP\u2011flood DoS attack on GW\u201101, a life\u2011critical patient\u2011monitor gateway. Network capture shows a 42\u00d7 surge in flow rate with undersized packets (mean 58\u202fbytes) and virtually no handshake flags (SYN, ACK",
-    "source_cardinality": "unknown",
-    "peak_rate": "0.0k pkt/s",
-    "investigation_summary": "The detector flagged a high\u2011confidence TCP\u2011flood DoS attack on GW\u201101, a life\u2011critical patient\u2011monitor gateway. Network capture shows a 42\u00d7 surge in flow rate with undersized packets (mean 58\u202fbytes) and virtually no handshake flags (SYN, ACK, FIN, RST), indicating a one\u2011way flood that never establishes connections. Log analysis confirms the lack of reset activity and the abnormal ACK flag ratio. Threat intelligence could not be consulted due to missing feed and address data. Historical records reveal one prior harmful TCP\u2011flood on this device class (CASE\u20112025\u2011118). Because the device is critical, isolation is prohibited; response must rely on upstream rate limiting, temporary source blocking, connection caps, and escalation alerts. The combination of extreme traffic volume, critical device status, and a precedent of harmful outcome elevates the incident to high severity and mandates immediate mitigation within the allowed action set.",
-    "specialists_used": [
-      "log",
-      "threat",
-      "device",
-      "traffic",
-      "history"
-    ],
-    "recommended_response": "upstream_rate_limit(300s)",
-    "executed_response": "upstream_rate_limit(300s)",
-    "outcome": "SUCCESS",
-    "containment_latency_s": 27.06,
-    "reuse_count": 0,
-    "reliability": 0.5,
-    "confidence": 0.8502,
-    "created": "2026-09-09T07:04:52.521973+00:00",
-    "last_validated": "2026-09-09T07:04:52.521973+00:00"
-  },
-  {
-    "case_id": "CASE-0B8C66",
-    "attack_family": "DoS",
-    "attack_subtype": "TCP-flood",
-    "device_type": "mqtt-broker",
-    "device_criticality": "High",
-    "behavioral_signature": "Incident INC-AB7FEA involves a high-confidence TCP-flood DoS attack targeted at a high-criticality MQTT broker (BR-01). Traffic analysis shows anomalous throughput (22.98x benign baseline) dominated by TCP traffic (99.7%) with low average p",
-    "source_cardinality": "unknown",
-    "peak_rate": "0.0k pkt/s",
-    "investigation_summary": "Incident INC-AB7FEA involves a high-confidence TCP-flood DoS attack targeted at a high-criticality MQTT broker (BR-01). Traffic analysis shows anomalous throughput (22.98x benign baseline) dominated by TCP traffic (99.7%) with low average packet size. While highly similar to CASE-2025-131, individual source tracking is unavailable in the feature schema. Given device criticality and historical success of rate-limiting mitigations on this device class, targeted network-level or prefix rate-limiting is warranted.",
-    "specialists_used": [
-      "traffic",
-      "history"
-    ],
-    "recommended_response": "upstream_prefix_ratelimit(180s)",
-    "executed_response": "upstream_prefix_ratelimit(180s)",
-    "outcome": "SUCCESS",
-    "containment_latency_s": 52.31,
-    "reuse_count": 0,
-    "reliability": 0.5,
-    "confidence": 0.9679,
-    "created": "2026-09-09T09:31:06.699154+00:00",
-    "last_validated": "2026-09-09T09:31:06.699154+00:00"
   }
 ]

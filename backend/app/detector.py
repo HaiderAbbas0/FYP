@@ -1,158 +1,289 @@
 """PCAP-based detector backed by the trained joblib bundle from `Detector_Run_2`.
 
 Loads `agents/Detector_Run_2/run_c53a51becb/models/detector_bundle.joblib` and
-streams PCAP captures through `iomt_inference.predict_pcap_stream`, aggregating
-per-packet scores into windows the planner and UI consume.
-
-Replaces the old CSV-based detector (agents/detector/artifacts/legacy) entirely.
+streams PCAP captures through `iomt_runtime` + the trained sklearn Pipeline and
+Platt calibrator, aggregating per-packet scores and PCAP telemetry into windows
+that the planner, specialists, and UI consume.
 """
 
 from __future__ import annotations
 
-import hashlib
+import importlib.util
 import json
 import os
+import random
 import sys
+import types as _types
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-import joblib
 import numpy as np
 
 # ---------------------------------------------------------------------------
-# Stub torch so the joblib bundle (which pickles torch type references even for
-# a tabular decision-tree model) can be unpickled without torch installed.
-# The actual model is a scikit-learn Pipeline; torch is never executed.
-# The stub is a package (has __path__) so `torch.torch_version` resolves.
+# Stub torch only when torch is not installed, so the joblib bundle (which
+# references torch.torch_version.TorchVersion in its metadata dict even for a
+# tabular decision-tree model) unpickles without requiring PyTorch.
 # ---------------------------------------------------------------------------
-import types as _types
+if importlib.util.find_spec("torch") is None and "torch" not in sys.modules:
+    _torch_stub = _types.ModuleType("torch")
+    _torch_stub.__path__ = []  # mark as package so `torch.torch_version` resolves
 
-_torch_stub = _types.ModuleType("torch")
-_torch_stub.__path__ = []
-_torch_stub.Tensor = object
-_torch_stub.nn = _types.ModuleType("nn")
-_torch_stub.nn.Module = object
-_torch_stub.utils = _types.ModuleType("utils")
-_torch_stub.float32 = "float32"
-_torch_stub.float64 = "float64"
-_torch_stub.int64 = "int64"
-_torch_stub.device = "cpu"
+    class _StubTensor:
+        def __init__(self, *a, **k):
+            pass
 
-
-def _stub_no_grad():
-    class _Ctx:
-        def __enter__(self):
+        def to(self, *a, **k):
             return self
 
-        def __exit__(self, *a):
-            return False
+        def cpu(self):
+            return self
 
-    return _Ctx()
+        def numpy(self):
+            return np.array([])
 
+    _torch_stub.Tensor = _StubTensor
+    _torch_stub.nn = _types.ModuleType("torch.nn")
+    _torch_stub.nn.Module = object
+    _torch_stub.utils = _types.ModuleType("torch.utils")
+    _torch_stub.float32 = "float32"
+    _torch_stub.float64 = "float64"
+    _torch_stub.int64 = "int64"
+    _torch_stub.device = "cpu"
 
-_torch_stub.no_grad = _stub_no_grad
-_torch_stub.jit = _types.ModuleType("jit")
-_torch_stub.jit.ScriptModule = object
-_torch_stub.torch_version = "999.0"
-# torch.torch_version is imported as a submodule by some pickled objects
-_torch_version_stub = _types.ModuleType("torch.torch_version")
-_torch_version_stub.__version__ = "999.0"
+    def _stub_no_grad():
+        class _Ctx:
+            def __enter__(self):
+                return self
 
+            def __exit__(self, *a):
+                return False
 
-class _TorchVersion:
-    def __new__(cls, *a, **k):
-        instance = super().__new__(cls)
-        instance.major = 999
-        instance.minor = 0
-        instance.patch = 0
-        return instance
+        return _Ctx()
 
+    _torch_stub.no_grad = _stub_no_grad
+    _torch_stub.jit = _types.ModuleType("torch.jit")
+    _torch_stub.jit.ScriptModule = object
 
-_torch_version_stub.TorchVersion = _TorchVersion
-sys.modules["torch"] = _torch_stub
-sys.modules["torch.nn"] = _torch_stub.nn
-sys.modules["torch.utils"] = _torch_stub.utils
-sys.modules["torch.jit"] = _torch_stub.jit
-sys.modules["torch.torch_version"] = _torch_version_stub
+    class TorchVersion(str):
+        """String subclass matching PyTorch's pickled TorchVersion."""
+
+    _torch_version_stub = _types.ModuleType("torch.torch_version")
+    _torch_version_stub.__version__ = "0.0.0"
+    _torch_version_stub.TorchVersion = TorchVersion
+    _torch_stub.torch_version = _torch_version_stub
+
+    sys.modules["torch"] = _torch_stub
+    sys.modules["torch.nn"] = _torch_stub.nn
+    sys.modules["torch.utils"] = _torch_stub.utils
+    sys.modules["torch.jit"] = _torch_stub.jit
+    sys.modules["torch.torch_version"] = _torch_version_stub
 
 # ---------------------------------------------------------------------------
-# paths (config lives in backend/app/config.py; import lazily to avoid cycles)
+# Paths
 # ---------------------------------------------------------------------------
 _HERE = Path(__file__).resolve()
 _BACKEND = _HERE.parent.parent
 _PROJECT_ROOT = _BACKEND.parent
 
 DETECTOR_RUN_DIR = _PROJECT_ROOT / "agents" / "Detector_Run_2" / "run_c53a51becb"
-DETECTOR_BUNDLE_PATH = DETECTOR_RUN_DIR / "models" / "detector_bundle.joblib"
 DETECTOR_MODELS_DIR = DETECTOR_RUN_DIR / "models"
+DETECTOR_BUNDLE_PATH = DETECTOR_MODELS_DIR / "detector_bundle.joblib"
+DETECTOR_PIPELINE_PATH = DETECTOR_MODELS_DIR / "detector_model.pipeline.joblib"
 PCAP_TEST_DIR = _PROJECT_ROOT / "data" / "pcap_test"
+BENIGN_PCAP_PATH = PCAP_TEST_DIR / "Benign_test.pcap"
 
 MODEL_CARD_PATH = DETECTOR_MODELS_DIR / "model_card.json"
 FEATURE_SCHEMA_PATH = DETECTOR_MODELS_DIR / "feature_schema.json"
 
-# Make the bundle folder importable so `iomt_runtime` / `iomt_torch_models`
-# referenced inside the pickled pipeline resolve at load time.
 if str(DETECTOR_MODELS_DIR) not in sys.path:
     sys.path.insert(0, str(DETECTOR_MODELS_DIR))
 
-# Reuse the training runtime for live streaming (same file training used).
-try:  # trained runtime ships next to the bundle
-    import iomt_runtime as _rt  # noqa: E402
-except Exception:  # pragma: no cover - fallback to the local copy
-    _rt = None  # type: ignore[assignment]
-
+import iomt_runtime as _rt  # noqa: E402
 from iomt_inference import load_detector, predict_pcap_stream  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
-# window / profile dataclasses consumed by incidents.py and the UI
+# Window / profile dataclasses consumed by incidents.py, sources.py, and UI
 # ---------------------------------------------------------------------------
 @dataclass
 class ReplayProfile:
-    """Configuration for one capture-replay run (attack mix + windowing)."""
+    """Configuration for one PCAP capture-replay run (attack mix + windowing)."""
 
     attack_ratio: float = 1.0
     seed: int = 42
-    window_seconds: float = 5.0
-    rows_per_window: int = 1000
+    window_seconds: float = 1.0
+    rows_per_window: int = 500
+    windows: int = 8
+    attack_start: int = 2
 
 
 @dataclass
 class WindowResult:
-    """One scored slice of a PCAP stream - the detector's 'window' of evidence."""
+    """One scored slice of traffic — matches both fixture positional args and PCAP fields."""
 
     index: int
     t_offset_s: float
+    rows: int
+    attack_rows: int
+    benign_rows: int
+    predicted_attack_rows: int
     p_mean: float
     p_max: float
-    rows: int
-    predicted_attack_rows: int
     is_detection: bool
+    top_features: list[dict[str, Any]] = field(default_factory=list)
+    sample_row: dict[str, Any] = field(default_factory=dict)
+    stats: dict[str, Any] = field(default_factory=dict)
+    hierarchy: dict[str, Any] = field(default_factory=dict)
     attack_family: str = "unknown"
     attack_subtype: str = "unknown"
     attack_variant: str | None = None
     attack_binary: str = "Benign"
-    hierarchy: dict[str, Any] = field(default_factory=dict)
-    top_features: list[dict[str, Any]] = field(default_factory=list)
-    sample_row: dict[str, Any] = field(default_factory=dict)
-    stats: dict[str, Any] = field(default_factory=dict)
     model_version: str = "unknown"
     feature_schema_version: str = "unknown"
 
+    @property
+    def chosen_variant(self) -> str | None:
+        return self.attack_variant
+
+    @property
+    def window_mean_attack_probability(self) -> float:
+        if self.hierarchy and "window_mean_attack_probability" in self.hierarchy:
+            return float(self.hierarchy["window_mean_attack_probability"])
+        return float(self.p_mean)
+
+    @property
+    def chosen_variant_mean_confidence(self) -> float:
+        if self.hierarchy and "chosen_variant_mean_confidence" in self.hierarchy:
+            return float(self.hierarchy["chosen_variant_mean_confidence"])
+        return float(self.p_mean)
+
+    def to_json(self) -> dict[str, Any]:
+        return window_stream_payload(self) or {}
+
 
 # ---------------------------------------------------------------------------
-# detector
+# Exceptions
+# ---------------------------------------------------------------------------
+class DetectorUnavailable(Exception):
+    """Raised when the detector bundle cannot be loaded."""
+
+
+class FeatureSchemaError(Exception):
+    """Raised when a capture's feature schema does not match the bundle's."""
+
+
+# ---------------------------------------------------------------------------
+# Scoring helpers
+# ---------------------------------------------------------------------------
+def _sanitize_json(value: Any) -> Any:
+    """Replace non-finite floats (NaN/Inf) with None for valid RFC 8259 JSON."""
+    if isinstance(value, float):
+        return value if np.isfinite(value) else None
+    if isinstance(value, dict):
+        return {k: _sanitize_json(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_sanitize_json(v) for v in value]
+    return value
+
+
+def _extract_packet_telemetry(raw_df, feats_df) -> dict[str, np.ndarray]:
+    """Derive per-packet telemetry arrays for specialist flow/connection statistics."""
+    n = len(raw_df)
+    if n == 0:
+        return {}
+    l4 = raw_df["l4"].to_numpy(np.int32)
+    is_tcp = (l4 == 6).astype(np.float64)
+    is_udp = (l4 == 17).astype(np.float64)
+    is_icmp = ((l4 == 1) | (l4 == 58)).astype(np.float64)
+    is_arp = raw_df["is_arp"].to_numpy(np.float64)
+    flags = np.where(l4 == 6, raw_df["tcp_flags"].to_numpy(np.int32), 0)
+    pkt_rate = np.maximum(0.0, np.power(10.0, feats_df["ctx_log_pkt_rate"].to_numpy(np.float64)) - 1.0)
+    return {
+        "Rate": pkt_rate,
+        "Tot size": raw_df["frame_len"].to_numpy(np.float64),
+        "Header_Length": raw_df["ip_hdr_len"].to_numpy(np.float64) + raw_df["tcp_hdr_len"].to_numpy(np.float64),
+        "TCP": is_tcp,
+        "UDP": is_udp,
+        "ICMP": is_icmp,
+        "ARP": is_arp,
+        "rst_count": ((flags & 0x04) > 0).astype(np.float64),
+        "syn_count": ((flags & 0x02) > 0).astype(np.float64),
+        "ack_count": ((flags & 0x10) > 0).astype(np.float64),
+        "fin_count": ((flags & 0x01) > 0).astype(np.float64),
+        "ack_flag_number": ((flags & 0x10) > 0).astype(np.float64),
+    }
+
+
+def _baseline_summary(telemetry: dict[str, np.ndarray], feats_df) -> tuple[dict[str, float], dict[str, tuple[float, float]]]:
+    base_stats: dict[str, float] = {}
+    for k, arr in telemetry.items():
+        base_stats[k] = float(np.mean(arr)) if len(arr) else 0.0
+    feat_stats: dict[str, tuple[float, float]] = {}
+    for col in feats_df.columns:
+        v = feats_df[col].to_numpy(np.float64)
+        feat_stats[col] = (float(np.mean(v)), float(np.std(v))) if len(v) else (0.0, 0.0)
+    return base_stats, feat_stats
+
+
+def _build_window_stats(
+    telemetry: dict[str, np.ndarray],
+    baseline: dict[str, float],
+) -> dict[str, dict[str, Any]]:
+    stats: dict[str, dict[str, Any]] = {}
+    for col, arr in telemetry.items():
+        if len(arr) == 0:
+            continue
+        mean_val = float(np.mean(arr))
+        max_val = float(np.max(arr))
+        base_val = baseline.get(col, 0.0)
+        ratio = round(mean_val / base_val, 3) if base_val > 1e-9 else None
+        stats[col] = {
+            "mean": round(mean_val, 4),
+            "max": round(max_val, 4),
+            "baseline_mean": round(base_val, 4),
+            "ratio_vs_baseline": ratio,
+        }
+    return stats
+
+
+def _build_top_features(
+    feats_df,
+    bundle: dict[str, Any],
+    baseline_feats: dict[str, tuple[float, float]],
+) -> list[dict[str, Any]]:
+    names = bundle.get("top_features") or []
+    out: list[dict[str, Any]] = []
+    for idx, name in enumerate(names[:5]):
+        if name not in feats_df.columns:
+            continue
+        vals = feats_df[name].to_numpy(np.float64)
+        mean_val = float(np.mean(vals)) if len(vals) else 0.0
+        b_mean, b_std = baseline_feats.get(name, (0.0, 0.0))
+        z = (mean_val - b_mean) / max(b_std, 1e-6)
+        out.append({
+            "feature": name,
+            "importance": round(max(0.05, 1.0 - idx * 0.15), 4),
+            "mean": round(mean_val, 4),
+            "baseline_mean": round(b_mean, 4),
+            "z_score": round(z, 3),
+        })
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Detector
 # ---------------------------------------------------------------------------
 class PCAPDetector:
-    """Live PCAP detector wrapping the trained joblib bundle."""
+    """Live PCAP detector wrapping the trained joblib bundle from `Detector_Run_2`."""
 
     def __init__(self, bundle_path: Path | str | None = None):
         self.bundle_path = Path(bundle_path or DETECTOR_BUNDLE_PATH)
         self._bundle: dict[str, Any] | None = None
         self._model_card: dict[str, Any] | None = None
         self._feature_schema: dict[str, Any] | None = None
+        self._benign_cache: dict[int, tuple[Any, Any, np.ndarray, list[tuple[float, int, bytes]], int]] = {}
 
     # -- loading -----------------------------------------------------------
     def _load_bundle(self) -> dict[str, Any]:
@@ -164,142 +295,377 @@ class PCAPDetector:
 
     def _load_json(self, path: Path) -> dict[str, Any]:
         if path.exists():
-            return json.loads(path.read_text(encoding="utf-8"))
+            return _sanitize_json(json.loads(path.read_text(encoding="utf-8")))
         return {}
 
     def info(self) -> dict[str, Any]:
-        """Model card for the trained detector - what it is and what it covers."""
+        """Model card for the trained PCAP joblib detector."""
         if self._model_card is None:
             self._model_card = self._load_json(MODEL_CARD_PATH)
         card = dict(self._model_card)
-        card["bundle_path"] = str(self.bundle_path)
-        card["models_dir"] = str(DETECTOR_MODELS_DIR)
-        card["pcap_test_dir"] = str(PCAP_TEST_DIR)
-        card["loaded"] = self._bundle is not None
-        if not card.get("classes") and self._bundle is not None:
-            card["classes"] = self._bundle.get("classes", [])
-        card["detector_mode"] = "pcap"
-        card["model_kind"] = self._bundle.get("model_kind") if self._bundle else None
-        card["feature_schema_version"] = (
-            self._bundle.get("feature_version") if self._bundle else "unknown"
+        bundle = None
+        try:
+            bundle = self._load_bundle()
+            loaded = True
+        except Exception:
+            loaded = False
+
+        classes = card.get("classes") or (bundle.get("classes", []) if bundle else [])
+        features = card.get("features") or (bundle.get("features", []) if bundle else [])
+        model_name = card.get("model_name") or (bundle.get("model_name") if bundle else "decision_tree")
+        schema_version = card.get("feature_version") or (bundle.get("feature_version") if bundle else "unknown")
+        runtime_version = card.get("runtime_version") or (bundle.get("runtime_version") if bundle else "unknown")
+        model_version = card.get("config_hash") or (bundle.get("config_hash") if bundle else "unknown")
+        test_roc_auc = (
+            card.get("test_metrics", {}).get("variant", {}).get("roc_auc_ovr_macro")
         )
-        card["runtime_version"] = (
-            self._bundle.get("runtime_version") if self._bundle else "unknown"
-        )
+        top_feats = card.get("top_features") or (bundle.get("top_features", []) if bundle else [])
+
+        card.update({
+            "bundle_path": str(self.bundle_path),
+            "models_dir": str(DETECTOR_MODELS_DIR),
+            "pcap_test_dir": str(PCAP_TEST_DIR),
+            "loaded": loaded,
+            "active_in_runtime": loaded and detector_mode() != "legacy",
+            "detector_mode": detector_mode(),
+            "model": model_name,
+            "model_name": model_name,
+            "model_type": "DecisionTreeClassifier (calibrated)" if model_name == "decision_tree" else model_name,
+            "model_kind": card.get("model_kind") or (bundle.get("model_kind") if bundle else "tabular"),
+            "model_version": model_version,
+            "class_count": len(classes),
+            "feature_count": len(features),
+            "n_features": len(features),
+            "classes": list(classes),
+            "attack_scope": ["Benign", f"{max(0, len(classes) - 1)} Attack Variants"],
+            "features": list(features),
+            "top_features": list(top_feats),
+            "top_importances": [{"feature": f} for f in top_feats],
+            "test_roc_auc": round(float(test_roc_auc), 4) if test_roc_auc is not None else None,
+            "dataset": "CICIoMT2024 PCAPs (data/pcap_test)",
+            "feature_schema_version": schema_version,
+            "runtime_version": runtime_version,
+            "note": (
+                f"PCAP joblib bundle ({model_name}, model_version={model_version}, "
+                f"{len(features)} features across {len(classes)} declared classes)."
+            ),
+        })
         return card
 
-    # -- scoring -----------------------------------------------------------
+    # -- low-level PCAP scoring using the joblib bundle --------------------
+    def _score_records_with_bundle(
+        self,
+        records: list[tuple[float, int, bytes]],
+        linktype: int,
+    ) -> tuple[Any, Any, np.ndarray]:
+        """Decode raw packet records, extract 69 causal features, and run calibrated joblib model."""
+        bundle = self._load_bundle()
+        raw = _rt.decode_records(records, linktype)
+        fz = _rt.StreamFeaturizer(bundle["context_n"], bundle.get("long_context_n", _rt.DEFAULT_LONG_CONTEXT_N))
+        feats, wins, _warm = fz.transform(raw)
+        X = wins if bundle["model_kind"] == "sequence" else feats
+        P = np.asarray(bundle["predictor"].predict_proba(X), dtype=np.float64)
+        if bundle.get("calibrator") is not None:
+            P = np.asarray(bundle["calibrator"].predict_proba(P), dtype=np.float64)
+        return raw, feats, P
+
+    def _read_pcap_records(self, pcap_path: Path, max_packets: int) -> tuple[list[tuple[float, int, bytes]], int]:
+        src = _rt.PcapSource(str(pcap_path))
+        records: list[tuple[float, int, bytes]] = []
+        for rec in src.iter_all():
+            records.append(rec)
+            if len(records) >= max_packets:
+                break
+        return records, src.linktype
+
+    def _benign_prefix(self, n_packets: int):
+        if n_packets not in self._benign_cache:
+            if not BENIGN_PCAP_PATH.exists():
+                raise FileNotFoundError(f"benign PCAP not found: {BENIGN_PCAP_PATH}")
+            recs, linktype = self._read_pcap_records(BENIGN_PCAP_PATH, max(n_packets, 1000))
+            raw, feats, P = self._score_records_with_bundle(recs, linktype)
+            self._benign_cache[n_packets] = (raw, feats, P, recs, linktype)
+        return self._benign_cache[n_packets]
+
+    def _make_window_from_slice(
+        self,
+        window_idx: int,
+        t_offset_s: float,
+        raw_df,
+        feats_df,
+        P: np.ndarray,
+        baseline: dict[str, float],
+        baseline_feats: dict[str, tuple[float, float]],
+        true_attack_rows: int,
+        true_benign_rows: int,
+        sample_src_dst: tuple[str | None, str | None] = (None, None),
+    ) -> WindowResult:
+        bundle = self._load_bundle()
+        classes: list[str] = list(bundle["classes"])
+        eval_levels = bundle["eval_levels"]
+        model_version = f"run_{bundle.get('config_hash', 'unknown')}"
+        schema_version = str(bundle.get("feature_version", "v1.1-long-horizon"))
+        model_name = str(bundle.get("model_name", "decision_tree"))
+
+        n = len(P)
+        variant_idx = P.argmax(axis=1)
+        benign_idx = classes.index("Benign") if "Benign" in classes else 0
+        binary_mat = np.asarray(eval_levels["binary"]["matrix"], dtype=np.float64)
+        binary_names = eval_levels["binary"]["names"]
+        atk_col = binary_names.index("Attack") if "Attack" in binary_names else 1
+        p_attack = (P @ binary_mat)[:, atk_col]
+        predicted_attack_rows = int((p_attack >= 0.5).sum())
+
+        p_mean = float(np.mean(p_attack)) if n else 0.0
+        p_max = float(np.max(p_attack)) if n else 0.0
+
+        # Choose dominant predicted variant in the window (preferring attack classes if detection fires)
+        is_detection = p_mean >= 0.5 and predicted_attack_rows > 0
+        counts = np.bincount(variant_idx, minlength=len(classes))
+        if is_detection:
+            atk_counts = counts.copy()
+            atk_counts[benign_idx] = -1
+            chosen_idx = int(np.argmax(atk_counts))
+        else:
+            chosen_idx = int(np.argmax(counts))
+        chosen_variant = classes[chosen_idx]
+
+        # Variant confidence over the window (distinct from binary P(Attack))
+        chosen_variant_conf = float(np.mean(P[:, chosen_idx])) if n else 0.0
+
+        # Coarse hierarchy levels via eval_levels collapse matrices on mean window distribution
+        mean_P = P.mean(axis=0, keepdims=True)
+        coarse: dict[str, str] = {}
+        for lv, d in eval_levels.items():
+            names = d["names"]
+            M = np.asarray(d["matrix"], dtype=np.float64)
+            coarse[lv] = names[int((mean_P @ M).argmax(axis=1)[0])]
+
+        family = coarse.get("family", "Benign" if chosen_variant == "Benign" else "unknown")
+        subtype = coarse.get("subtype", chosen_variant)
+        binary = "Attack" if is_detection else "Benign"
+
+        telemetry = _extract_packet_telemetry(raw_df, feats_df)
+        stats = _build_window_stats(telemetry, baseline)
+        top_features = _build_top_features(feats_df, bundle, baseline_feats)
+
+        sample_row = {}
+        if n > 0:
+            r0 = raw_df.iloc[0]
+            sample_row = {
+                "frame_len": int(r0["frame_len"]),
+                "ttl": int(r0["ttl"]),
+                "l4": int(r0["l4"]),
+                "tcp_flags": int(r0["tcp_flags"]),
+                "src_ip": sample_src_dst[0],
+                "dst_ip": sample_src_dst[1],
+                "attack_variant": chosen_variant,
+                "p_attack": round(float(p_attack[0]), 4),
+            }
+
+        hierarchy = {
+            "attack_variant": chosen_variant,
+            "attack_subtype": subtype,
+            "attack_family": family,
+            "attack_binary": binary,
+            "chosen_variant_mean_confidence": round(chosen_variant_conf, 4),
+            "window_mean_attack_probability": round(p_mean, 4),
+            "window_max_attack_probability": round(p_max, 4),
+            "confidence_kind": "calibrated",
+            "model": model_name,
+            "model_version": model_version,
+            "feature_schema_version": schema_version,
+        }
+
+        return WindowResult(
+            index=window_idx,
+            t_offset_s=round(t_offset_s, 3),
+            rows=n,
+            attack_rows=true_attack_rows,
+            benign_rows=true_benign_rows,
+            predicted_attack_rows=predicted_attack_rows,
+            p_mean=round(p_mean, 4),
+            p_max=round(p_max, 4),
+            is_detection=is_detection,
+            top_features=top_features,
+            sample_row=sample_row,
+            stats=stats,
+            hierarchy=hierarchy,
+            attack_family=family,
+            attack_subtype=subtype,
+            attack_variant=chosen_variant,
+            attack_binary=binary,
+            model_version=model_version,
+            feature_schema_version=schema_version,
+        )
+
+    def score_pcap_window(self, pcap_path: Path | str, max_packets: int = 2000) -> WindowResult:
+        """Score up to `max_packets` from a single PCAP into one WindowResult."""
+        path = Path(pcap_path)
+        if not path.exists():
+            raise FileNotFoundError(f"PCAP file not found: {path}")
+        b_raw, b_feats, _, _, _ = self._benign_prefix(1000)
+        base_stats, base_feats = _baseline_summary(_extract_packet_telemetry(b_raw, b_feats), b_feats)
+
+        recs, linktype = self._read_pcap_records(path, max_packets)
+        raw, feats, P = self._score_records_with_bundle(recs, linktype)
+        src_dst = _rt.packet_addresses(recs[0][2], linktype) if recs else (None, None)
+        is_benign_file = "benign" in path.name.lower()
+        return self._make_window_from_slice(
+            window_idx=0,
+            t_offset_s=0.0,
+            raw_df=raw,
+            feats_df=feats,
+            P=P,
+            baseline=base_stats,
+            baseline_feats=base_feats,
+            true_attack_rows=0 if is_benign_file else len(recs),
+            true_benign_rows=len(recs) if is_benign_file else 0,
+            sample_src_dst=src_dst,
+        )
+
+    def replay_capture_profile(
+        self,
+        attack_pcap: Path | str,
+        profile: ReplayProfile,
+        max_packets: int | None = None,
+    ) -> list[WindowResult]:
+        """Replay a scenario timeline: benign baseline windows followed by attack windows."""
+        path = Path(attack_pcap)
+        if not path.exists():
+            raise FileNotFoundError(f"PCAP capture not found: {path}")
+
+        n_benign_win = max(0, min(profile.attack_start, profile.windows))
+        n_attack_win = max(1, profile.windows - n_benign_win)
+        per_win = max(50, int(profile.rows_per_window))
+
+        need_benign = max(1000, n_benign_win * per_win + n_attack_win * per_win)
+        b_raw, b_feats, b_P, b_recs, b_link = self._benign_prefix(need_benign)
+        base_stats, base_feats = _baseline_summary(_extract_packet_telemetry(b_raw, b_feats), b_feats)
+
+        attack_cap = max_packets if max_packets is not None else n_attack_win * per_win
+        a_recs, a_link = self._read_pcap_records(path, max(per_win, attack_cap))
+        a_raw, a_feats, a_P = self._score_records_with_bundle(a_recs, a_link)
+
+        windows: list[WindowResult] = []
+        t_offset = 0.0
+
+        # 1. Pre-attack benign baseline windows (from Benign_test.pcap)
+        b_cursor = 0
+        for idx in range(n_benign_win):
+            end = min(b_cursor + per_win, len(b_P))
+            sl_raw = b_raw.iloc[b_cursor:end].reset_index(drop=True)
+            sl_feats = b_feats.iloc[b_cursor:end].reset_index(drop=True)
+            sl_P = b_P[b_cursor:end]
+            src_dst = _rt.packet_addresses(b_recs[b_cursor][2], b_link) if b_cursor < len(b_recs) else (None, None)
+            windows.append(
+                self._make_window_from_slice(
+                    window_idx=idx,
+                    t_offset_s=t_offset,
+                    raw_df=sl_raw,
+                    feats_df=sl_feats,
+                    P=sl_P,
+                    baseline=base_stats,
+                    baseline_feats=base_feats,
+                    true_attack_rows=0,
+                    true_benign_rows=len(sl_P),
+                    sample_src_dst=src_dst,
+                )
+            )
+            b_cursor = end % max(1, len(b_P) - per_win)
+            t_offset += profile.window_seconds
+
+        # 2. Attack windows (with real Benign_test.pcap telemetry mixed in when attack_ratio < 1.0)
+        import pandas as pd
+
+        rng = random.Random(profile.seed)
+        ratio = max(0.0, min(1.0, float(profile.attack_ratio)))
+        a_cursor = 0
+        for w_i in range(n_attack_win):
+            idx = n_benign_win + w_i
+            if a_cursor >= len(a_P):
+                break
+            n_atk = min(max(1, int(round(per_win * ratio))), len(a_P) - a_cursor)
+            n_ben = max(0, per_win - n_atk)
+
+            a_end = a_cursor + n_atk
+            sl_a_raw = a_raw.iloc[a_cursor:a_end]
+            sl_a_feats = a_feats.iloc[a_cursor:a_end]
+            sl_a_P = a_P[a_cursor:a_end]
+            src_dst = _rt.packet_addresses(a_recs[a_cursor][2], a_link) if a_cursor < len(a_recs) else (None, None)
+            a_cursor = a_end
+
+            if n_ben > 0 and len(b_P) > n_ben:
+                b_off = rng.randint(0, len(b_P) - n_ben)
+                sl_raw = pd.concat([sl_a_raw, b_raw.iloc[b_off:b_off + n_ben]], ignore_index=True)
+                sl_feats = pd.concat([sl_a_feats, b_feats.iloc[b_off:b_off + n_ben]], ignore_index=True)
+                sl_P = np.concatenate([sl_a_P, b_P[b_off:b_off + n_ben]], axis=0)
+            else:
+                sl_raw = sl_a_raw.reset_index(drop=True)
+                sl_feats = sl_a_feats.reset_index(drop=True)
+                sl_P = sl_a_P
+
+            windows.append(
+                self._make_window_from_slice(
+                    window_idx=idx,
+                    t_offset_s=t_offset,
+                    raw_df=sl_raw,
+                    feats_df=sl_feats,
+                    P=sl_P,
+                    baseline=base_stats,
+                    baseline_feats=base_feats,
+                    true_attack_rows=n_atk,
+                    true_benign_rows=n_ben,
+                    sample_src_dst=src_dst,
+                )
+            )
+            t_offset += profile.window_seconds
+
+        return windows
+
+    # -- public streaming / sample helpers --------------------------------
     def _score_pcap(
         self,
         pcap_path: Path,
         batch_size: int = 1000,
         max_packets: int | None = None,
     ) -> list[dict[str, Any]]:
-        """Run predict_pcap_stream over one capture; returns incident dicts."""
+        """Run `iomt_inference.predict_pcap_stream` over one capture; returns incident dicts."""
         bundle = self._load_bundle()
-        incidents: list[dict[str, Any]] = []
-        for inc in predict_pcap_stream(
-            str(pcap_path), bundle, batch_size=batch_size, emit="all", max_packets=max_packets
-        ):
-            incidents.append(inc)
-        return incidents
-
-    def _incidents_to_windows(
-        self, incidents: list[dict[str, Any]], window_seconds: float = 5.0
-    ) -> list[WindowResult]:
-        """Aggregate per-packet incidents into time windows."""
-        if not incidents:
-            return []
-        windows: list[WindowResult] = []
-        # Group incidents into windows by timestamp
-        start_ts = datetime.fromisoformat(incidents[0]["timestamp"].replace("Z", "+00:00")).timestamp()
-        cur_window: list[dict[str, Any]] = []
-        window_index = 0
-        window_start = start_ts
-
-        def flush(window_idx: int, win_start: float, rows: list[dict[str, Any]]) -> WindowResult | None:
-            if not rows:
-                return None
-            probs = [r["confidence"] for r in rows]
-            attack_rows = [r for r in rows if r["attack_binary"] == "Attack"]
-            p_mean = float(np.mean(probs))
-            p_max = float(max(probs))
-            variants = {}
-            for r in rows:
-                v = r.get("attack_variant") or "unknown"
-                variants[v] = variants.get(v, 0) + 1
-            top_variant = max(variants, key=variants.get) if variants else "unknown"
-            hierarchy = {
-                "attack_variant": top_variant,
-                "attack_family": rows[0].get("attack_family", "unknown"),
-                "attack_subtype": rows[0].get("attack_subtype", "unknown"),
-                "attack_binary": rows[0].get("attack_binary", "Benign"),
-                "chosen_variant_mean_confidence": p_mean,
-                "window_mean_attack_probability": p_mean,
-                "window_max_attack_probability": p_max,
-                "model_version": rows[0].get("model_version", "unknown"),
-                "feature_schema_version": "v1.1-long-horizon",
-            }
-            return WindowResult(
-                index=window_idx,
-                t_offset_s=round(win_start - start_ts, 3),
-                p_mean=round(p_mean, 4),
-                p_max=round(p_max, 4),
-                rows=len(rows),
-                predicted_attack_rows=len(attack_rows),
-                is_detection=p_mean > 0.5,
-                attack_variant=top_variant,
-                attack_family=rows[0].get("attack_family", "unknown"),
-                attack_subtype=rows[0].get("attack_subtype", "unknown"),
-                attack_binary=rows[0].get("attack_binary", "Benign"),
-                hierarchy=hierarchy,
-                top_features=[],
-                sample_row=rows[0],
-                stats={"rate": p_mean, "attack_ratio": len(attack_rows) / len(rows)},
-                model_version=rows[0].get("model_version", "unknown"),
-                feature_schema_version="v1.1-long-horizon",
+        return list(
+            predict_pcap_stream(
+                str(pcap_path), bundle, batch_size=batch_size, emit="all", max_packets=max_packets
             )
-
-        for inc in incidents:
-            ts = datetime.fromisoformat(inc["timestamp"].replace("Z", "+00:00")).timestamp()
-            if ts - window_start >= window_seconds:
-                w = flush(window_index, window_start, cur_window)
-                if w is not None:
-                    windows.append(w)
-                window_index += 1
-                window_start = ts
-                cur_window = [inc]
-            else:
-                cur_window.append(inc)
-        w = flush(window_index, window_start, cur_window)
-        if w is not None:
-            windows.append(w)
-        return windows
-
-    def replay(self, profile: ReplayProfile, max_packets: int | None = None) -> list[WindowResult]:
-        """Score every PCAP in `PCAP_TEST_DIR` and return aggregated windows."""
-        bundle = self._load_bundle()
-        windows: list[WindowResult] = []
-        if not PCAP_TEST_DIR.exists():
-            return windows
-        pcap_files = sorted(PCAP_TEST_DIR.glob("*.pcap")) + sorted(PCAP_TEST_DIR.glob("*.pcapng"))
-        window_index = 0
-        for pcap_path in pcap_files:
-            incidents = self._score_pcap(pcap_path, batch_size=1000, max_packets=max_packets)
-            cap_windows = self._incidents_to_windows(incidents, profile.window_seconds)
-            for w in cap_windows:
-                w.index = window_index
-                window_index += 1
-                windows.append(w)
-        return windows
+        )
 
     def detect_capture(self, pcap_path: Path | str, max_packets: int | None = None) -> list[dict[str, Any]]:
         """Score one PCAP file and return raw incident dicts."""
         return self._score_pcap(Path(pcap_path), max_packets=max_packets)
 
+    def sample_capture(self, capture: str = "benign", rows: int = 32) -> dict[str, Any]:
+        """Score a small capture prefix using the joblib bundle."""
+        from agents.detector.captures import SAMPLE_CAPTURES  # noqa: E402
+
+        if capture in SAMPLE_CAPTURES:
+            path = SAMPLE_CAPTURES[capture]
+        else:
+            candidate = Path(capture)
+            path = candidate if candidate.is_absolute() else (PCAP_TEST_DIR / capture)
+        if not path.exists():
+            raise FileNotFoundError(f"unknown or missing capture: {capture}")
+        incidents = self.detect_capture(path, max_packets=rows)
+        return {
+            "capture": str(path),
+            "rows": len(incidents),
+            "incidents": incidents,
+        }
+
+
+DetectorAgent = PCAPDetector
+
 
 # ---------------------------------------------------------------------------
-# module-level singleton + helpers used by main.py / incidents.py
+# Module-level singleton + helpers
 # ---------------------------------------------------------------------------
 _detector: PCAPDetector | None = None
 
@@ -312,68 +678,89 @@ def get_detector() -> PCAPDetector:
 
 
 def detector_mode() -> str:
-    """Which detector backend is active."""
-    return os.getenv("IDS_DETECTOR", "pcap")
+    """Return active detector mode ('pcap' by default, or 'legacy' if explicitly requested)."""
+    raw = os.getenv("IDS_DETECTOR", "pcap").strip().lower()
+    if raw == "legacy":
+        return "legacy"
+    return "pcap"
 
 
 def multiclass_runtime_status() -> dict[str, Any]:
-    """Compatibility shim: the pcap detector is always 'available' when its bundle loads."""
+    """Report availability of the PCAP joblib bundle."""
+    mode = detector_mode()
     try:
         get_detector()._load_bundle()
-        return {"requested": "pcap", "available": True, "mode": "pcap"}
+        return {"requested": mode, "available": True, "mode": mode}
     except Exception as exc:  # pragma: no cover - defensive
-        return {"requested": "pcap", "available": False, "mode": "pcap", "detail": str(exc)}
+        return {"requested": mode, "available": False, "mode": mode, "detail": str(exc)}
 
 
-class DetectorUnavailable(Exception):
-    """Raised when the detector bundle cannot be loaded."""
+def get_multiclass_detector() -> PCAPDetector:
+    det = get_detector()
+    try:
+        det._load_bundle()
+    except FileNotFoundError as exc:
+        raise DetectorUnavailable(str(exc)) from exc
+    return det
 
 
-class FeatureSchemaError(Exception):
-    """Raised when a capture's feature schema does not match the bundle's."""
+def evaluate_verification() -> dict[str, Any]:
+    from agents.detector.verification import evaluate_verification as _ev  # noqa: E402
+
+    return _ev()
 
 
 def window_stream_payload(window: WindowResult | None) -> dict[str, Any] | None:
-    """Serialize a WindowResult for the detector-replay / detector-info endpoints."""
+    """Serialize a WindowResult for SSE events and /api/detector/replay."""
     if window is None:
         return None
     h = window.hierarchy or {}
-    return {
+    payload: dict[str, Any] = {
         "index": window.index,
         "t_offset_s": window.t_offset_s,
+        "rows": window.rows,
+        "attack_rows": window.attack_rows,
+        "benign_rows": window.benign_rows,
+        "predicted_attack_rows": window.predicted_attack_rows,
         "p_mean": window.p_mean,
         "p_max": window.p_max,
-        "rows": window.rows,
-        "predicted_attack_rows": window.predicted_attack_rows,
         "is_detection": window.is_detection,
-        "attack_variant": window.attack_variant,
-        "attack_family": window.attack_family,
-        "attack_subtype": window.attack_subtype,
-        "attack_binary": window.attack_binary,
-        "variant_confidence": window.p_mean,
-        "window_mean_attack_probability": window.p_mean,
-        "window_max_attack_probability": window.p_max,
-        "confidence_kind": "calibrated",
-        "chosen_variant_mean_confidence": window.p_mean,
-        "model_version": window.model_version,
-        "feature_schema_version": window.feature_schema_version,
-        "hierarchy": h,
-        "top_features": window.top_features,
-        "sample_row": window.sample_row,
         "stats": window.stats,
     }
+    if h:
+        payload.update({
+            "attack_variant": window.attack_variant,
+            "attack_family": window.attack_family,
+            "attack_subtype": window.attack_subtype,
+            "attack_binary": window.attack_binary,
+            "variant_confidence": h.get("chosen_variant_mean_confidence"),
+            "chosen_variant_mean_confidence": h.get("chosen_variant_mean_confidence"),
+            "window_mean_attack_probability": h.get("window_mean_attack_probability", window.p_mean),
+            "window_max_attack_probability": h.get("window_max_attack_probability", window.p_max),
+            "confidence_kind": h.get("confidence_kind", "calibrated"),
+            "model_version": window.model_version,
+            "feature_schema_version": window.feature_schema_version,
+            "hierarchy": h,
+            "top_features": window.top_features,
+            "sample_row": window.sample_row,
+        })
+    return payload
 
 
 __all__ = [
     "PCAPDetector",
+    "DetectorAgent",
     "ReplayProfile",
     "WindowResult",
     "get_detector",
+    "get_multiclass_detector",
+    "evaluate_verification",
     "detector_mode",
     "multiclass_runtime_status",
     "DetectorUnavailable",
     "FeatureSchemaError",
     "window_stream_payload",
     "DETECTOR_BUNDLE_PATH",
+    "DETECTOR_PIPELINE_PATH",
     "PCAP_TEST_DIR",
 ]

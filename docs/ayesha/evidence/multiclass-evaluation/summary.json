@@ -1,568 +1,150 @@
 {
-  "scope": "Official *_test captures present in this workspace, not the full 13-class CIC split.",
-  "classes_defined": [
-    "Benign",
-    "DoS-SYN",
-    "DoS-TCP",
-    "DoS-UDP",
-    "DoS-ICMP",
-    "DDoS-SYN",
-    "DDoS-TCP",
-    "DDoS-UDP",
-    "DDoS-ICMP",
-    "MQTT-DoS-Connect",
-    "MQTT-DoS-Publish",
-    "MQTT-DDoS-Connect",
-    "MQTT-DDoS-Publish"
-  ],
-  "classes_present": [
-    "Benign",
-    "DDoS-ICMP",
-    "DDoS-SYN",
-    "DDoS-TCP",
-    "DDoS-UDP",
-    "DoS-ICMP",
-    "DoS-SYN",
-    "DoS-TCP",
-    "DoS-UDP",
-    "MQTT-DDoS-Connect",
-    "MQTT-DDoS-Publish",
-    "MQTT-DoS-Connect",
-    "MQTT-DoS-Publish"
-  ],
-  "classes_missing": [],
-  "rows_scored": 1583015,
-  "wall_time_s": 1077.7,
-  "files": [
-    {
-      "file": "Benign_test.pcap.csv",
-      "true_label": "Benign",
-      "rows": 37607,
-      "predictions": {
-        "Benign": 37606,
-        "MQTT-DoS-Publish": 1
-      }
+  "rows_scored": 1299644,
+  "classes_present": 13,
+  "classes_missing": 0,
+  "variant_macro_f1": 0.8583639004958081,
+  "variant_accuracy": 0.8836188987138016,
+  "min_class_recall": 0.11567979793073299,
+  "benign_false_alarm_rate": 0.00137987012987013,
+  "verification": {
+    "evidence_present": true,
+    "rows_scored": 1299644,
+    "summary": {
+      "declared": 13,
+      "verified": 9,
+      "unevaluated": 0,
+      "not_separable": 4
     },
-    {
-      "file": "MQTT-DDoS-Connect_Flood_test.pcap.csv",
-      "true_label": "MQTT-DDoS-Connect",
-      "rows": 41916,
-      "predictions": {
-        "MQTT-DDoS-Connect": 41900,
-        "Benign": 1,
-        "DDoS-SYN": 2,
-        "MQTT-DoS-Connect": 13
-      }
-    },
-    {
-      "file": "MQTT-DDoS-Publish_Flood_test.pcap.csv",
-      "true_label": "MQTT-DDoS-Publish",
-      "rows": 8416,
-      "predictions": {
-        "MQTT-DoS-Publish": 7407,
-        "MQTT-DDoS-Publish": 997,
-        "DoS-TCP": 5,
-        "Benign": 4,
-        "DoS-SYN": 2,
-        "DDoS-TCP": 1
-      }
-    },
-    {
-      "file": "MQTT-DoS-Connect_Flood_test.pcap.csv",
-      "true_label": "MQTT-DoS-Connect",
-      "rows": 3131,
-      "predictions": {
-        "MQTT-DDoS-Connect": 54,
-        "MQTT-DoS-Connect": 3074,
-        "MQTT-DDoS-Publish": 1,
-        "DoS-SYN": 2
-      }
-    },
-    {
-      "file": "MQTT-DoS-Publish_Flood_test.pcap.csv",
-      "true_label": "MQTT-DoS-Publish",
-      "rows": 8505,
-      "predictions": {
-        "MQTT-DoS-Publish": 8503,
-        "DDoS-UDP": 1,
-        "DDoS-TCP": 1
-      }
-    },
-    {
-      "file": "TCP_IP-DDoS-ICMP1_test.pcap.csv",
-      "true_label": "DDoS-ICMP",
-      "rows": 154007,
-      "predictions": {
-        "DDoS-ICMP": 144375,
-        "DoS-ICMP": 9533,
-        "DDoS-UDP": 83,
-        "DDoS-TCP": 4,
-        "DoS-SYN": 4,
-        "DoS-UDP": 6,
-        "MQTT-DDoS-Publish": 1,
-        "DoS-TCP": 1
-      }
-    },
-    {
-      "file": "TCP_IP-DDoS-ICMP2_test.pcap.csv",
-      "true_label": "DDoS-ICMP",
-      "rows": 195692,
-      "predictions": {
-        "DDoS-ICMP": 171117,
-        "DoS-ICMP": 24573,
-        "DoS-TCP": 1,
-        "DDoS-UDP": 1
-      }
-    },
-    {
-      "file": "TCP_IP-DDoS-SYN_test.pcap.csv",
-      "true_label": "DDoS-SYN",
-      "rows": 172397,
-      "predictions": {
-        "DDoS-SYN": 155519,
-        "DoS-SYN": 15928,
-        "DDoS-ICMP": 4,
-        "DoS-ICMP": 10,
-        "DDoS-TCP": 654,
-        "DoS-UDP": 37,
-        "DoS-TCP": 18,
-        "DDoS-UDP": 203,
-        "Benign": 9,
-        "MQTT-DoS-Publish": 2,
-        "MQTT-DDoS-Publish": 12,
-        "MQTT-DoS-Connect": 1
-      }
-    },
-    {
-      "file": "TCP_IP-DDoS-TCP_test.pcap.csv",
-      "true_label": "DDoS-TCP",
-      "rows": 182598,
-      "predictions": {
-        "DDoS-TCP": 172612,
-        "DoS-TCP": 9860,
-        "DoS-SYN": 29,
-        "DoS-UDP": 3,
-        "DDoS-UDP": 88,
-        "Benign": 1,
-        "DoS-ICMP": 5
-      }
-    },
-    {
-      "file": "TCP_IP-DDoS-UDP1_test.pcap.csv",
-      "true_label": "DDoS-UDP",
-      "rows": 205654,
-      "predictions": {
-        "DoS-UDP": 38210,
-        "DDoS-UDP": 167374,
-        "DDoS-TCP": 25,
-        "DDoS-ICMP": 9,
-        "DoS-ICMP": 3,
-        "DoS-TCP": 7,
-        "DoS-SYN": 23,
-        "DDoS-SYN": 3
-      }
-    },
-    {
-      "file": "TCP_IP-DDoS-UDP2_test.pcap.csv",
-      "true_label": "DDoS-UDP",
-      "rows": 156416,
-      "predictions": {
-        "DDoS-UDP": 97451,
-        "DoS-UDP": 58887,
-        "DDoS-ICMP": 9,
-        "DoS-TCP": 6,
-        "DDoS-TCP": 13,
-        "DDoS-SYN": 8,
-        "DoS-SYN": 41,
-        "DoS-ICMP": 1
-      }
-    },
-    {
-      "file": "TCP_IP-DoS-ICMP_test.pcap.csv",
-      "true_label": "DoS-ICMP",
-      "rows": 98432,
-      "predictions": {
-        "DoS-ICMP": 30485,
-        "DDoS-ICMP": 67823,
-        "DoS-SYN": 9,
-        "DoS-UDP": 59,
-        "DDoS-TCP": 10,
-        "DoS-TCP": 12,
-        "DDoS-UDP": 32,
-        "Benign": 1,
-        "DDoS-SYN": 1
-      }
-    },
-    {
-      "file": "TCP_IP-DoS-SYN_test.pcap.csv",
-      "true_label": "DoS-SYN",
-      "rows": 98595,
-      "predictions": {
-        "DDoS-SYN": 5743,
-        "DoS-SYN": 92849,
-        "MQTT-DoS-Connect": 2,
-        "MQTT-DDoS-Connect": 1
-      }
-    },
-    {
-      "file": "TCP_IP-DoS-TCP_test.pcap.csv",
-      "true_label": "DoS-TCP",
-      "rows": 82096,
-      "predictions": {
-        "DDoS-TCP": 38199,
-        "DoS-TCP": 43897
-      }
-    },
-    {
-      "file": "TCP_IP-DoS-UDP_test.pcap.csv",
-      "true_label": "DoS-UDP",
-      "rows": 137553,
-      "predictions": {
-        "DoS-UDP": 66993,
-        "DDoS-UDP": 70536,
-        "DoS-SYN": 13,
-        "DDoS-ICMP": 2,
-        "Benign": 3,
-        "DDoS-TCP": 1,
-        "DDoS-SYN": 2,
-        "DoS-ICMP": 2,
-        "MQTT-DoS-Publish": 1
-      }
-    }
-  ],
-  "metrics": {
-    "labels": [
-      "Benign",
-      "DoS-SYN",
-      "DoS-TCP",
-      "DoS-UDP",
-      "DoS-ICMP",
-      "DDoS-SYN",
-      "DDoS-TCP",
-      "DDoS-UDP",
-      "DDoS-ICMP",
-      "MQTT-DoS-Connect",
-      "MQTT-DoS-Publish",
-      "MQTT-DDoS-Connect",
-      "MQTT-DDoS-Publish"
-    ],
-    "confusion_matrix": [
-      [
-        37606,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        1,
-        0,
-        0
-      ],
-      [
-        0,
-        92849,
-        0,
-        0,
-        0,
-        5743,
-        0,
-        0,
-        0,
-        2,
-        0,
-        1,
-        0
-      ],
-      [
-        0,
-        0,
-        43897,
-        0,
-        0,
-        0,
-        38199,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0
-      ],
-      [
-        3,
-        13,
-        0,
-        66993,
-        2,
-        2,
-        1,
-        70536,
-        2,
-        0,
-        1,
-        0,
-        0
-      ],
-      [
-        1,
-        9,
-        12,
-        59,
-        30485,
-        1,
-        10,
-        32,
-        67823,
-        0,
-        0,
-        0,
-        0
-      ],
-      [
-        9,
-        15928,
-        18,
-        37,
-        10,
-        155519,
-        654,
-        203,
-        4,
-        1,
-        2,
-        0,
-        12
-      ],
-      [
-        1,
-        29,
-        9860,
-        3,
-        5,
-        0,
-        172612,
-        88,
-        0,
-        0,
-        0,
-        0,
-        0
-      ],
-      [
-        0,
-        64,
-        13,
-        97097,
-        4,
-        11,
-        38,
-        264825,
-        18,
-        0,
-        0,
-        0,
-        0
-      ],
-      [
-        0,
-        4,
-        2,
-        6,
-        34106,
-        0,
-        4,
-        84,
-        315492,
-        0,
-        0,
-        0,
-        1
-      ],
-      [
-        0,
-        2,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        3074,
-        0,
-        54,
-        1
-      ],
-      [
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        1,
-        1,
-        0,
-        0,
-        8503,
-        0,
-        0
-      ],
-      [
-        1,
-        0,
-        0,
-        0,
-        0,
-        2,
-        0,
-        0,
-        0,
-        13,
-        0,
-        41900,
-        0
-      ],
-      [
-        4,
-        2,
-        5,
-        0,
-        0,
-        0,
-        1,
-        0,
-        0,
-        0,
-        7407,
-        0,
-        997
-      ]
-    ],
-    "per_class": [
-      {
+    "classes": {
+      "Benign": {
         "label": "Benign",
-        "precision": 0.9995,
-        "recall": 1.0,
-        "f1": 0.9997,
-        "support": 37607
+        "precision": 0.952,
+        "recall": 0.9986,
+        "f1": 0.9748,
+        "support": 36960,
+        "status": "verified",
+        "detail": "verified (recall 0.999, precision 0.952, support 36960)"
       },
-      {
+      "DoS-SYN": {
         "label": "DoS-SYN",
-        "precision": 0.8526,
-        "recall": 0.9417,
-        "f1": 0.895,
-        "support": 98595
+        "precision": 0.9459,
+        "recall": 0.9901,
+        "f1": 0.9675,
+        "support": 97732,
+        "status": "verified",
+        "detail": "verified (recall 0.990, precision 0.946, support 97732)",
+        "label_caveat": "DoS-SYN/DDoS-SYN DoS/DDoS swap at 3.26% on test"
       },
-      {
+      "DoS-TCP": {
         "label": "DoS-TCP",
-        "precision": 0.8158,
-        "recall": 0.5347,
-        "f1": 0.646,
-        "support": 82096
+        "precision": 0.9993,
+        "recall": 0.9901,
+        "f1": 0.9946,
+        "support": 96464,
+        "status": "verified",
+        "detail": "verified (recall 0.990, precision 0.999, support 96464)"
       },
-      {
+      "DoS-UDP": {
         "label": "DoS-UDP",
-        "precision": 0.408,
-        "recall": 0.487,
-        "f1": 0.444,
-        "support": 137553
+        "precision": 0.8796,
+        "recall": 0.9974,
+        "f1": 0.9348,
+        "support": 95821,
+        "status": "verified",
+        "detail": "verified (recall 0.997, precision 0.880, support 95821)",
+        "label_caveat": "DoS-UDP/DDoS-UDP DoS/DDoS swap at 4.57% on test"
       },
-      {
+      "DoS-ICMP": {
         "label": "DoS-ICMP",
-        "precision": 0.4718,
-        "recall": 0.3097,
-        "f1": 0.3739,
-        "support": 98432
+        "precision": 0.9842,
+        "recall": 0.4362,
+        "f1": 0.6045,
+        "support": 96819,
+        "status": "not_separable",
+        "detail": "DoS-ICMP/DDoS-ICMP DoS/DDoS swap at 19.08% (recall 0.436, precision 0.984)"
       },
-      {
+      "DDoS-SYN": {
         "label": "DDoS-SYN",
-        "precision": 0.9643,
-        "recall": 0.9021,
-        "f1": 0.9322,
-        "support": 172397
+        "precision": 0.9904,
+        "recall": 0.9339,
+        "f1": 0.9613,
+        "support": 96919,
+        "status": "verified",
+        "detail": "verified (recall 0.934, precision 0.990, support 96919)",
+        "label_caveat": "DDoS-SYN/DoS-SYN DoS/DDoS swap at 3.26% on test"
       },
-      {
+      "DDoS-TCP": {
         "label": "DDoS-TCP",
-        "precision": 0.8161,
-        "recall": 0.9453,
-        "f1": 0.8759,
-        "support": 182598
+        "precision": 0.9899,
+        "recall": 0.99,
+        "f1": 0.9899,
+        "support": 97429,
+        "status": "verified",
+        "detail": "verified (recall 0.990, precision 0.990, support 97429)"
       },
-      {
+      "DDoS-UDP": {
         "label": "DDoS-UDP",
-        "precision": 0.7887,
-        "recall": 0.7314,
-        "f1": 0.759,
-        "support": 362070
-      },
-      {
-        "label": "DDoS-ICMP",
-        "precision": 0.823,
-        "recall": 0.9022,
-        "f1": 0.8608,
-        "support": 349699
-      },
-      {
-        "label": "MQTT-DoS-Connect",
-        "precision": 0.9948,
-        "recall": 0.9818,
-        "f1": 0.9883,
-        "support": 3131
-      },
-      {
-        "label": "MQTT-DoS-Publish",
-        "precision": 0.5343,
-        "recall": 0.9998,
-        "f1": 0.6964,
-        "support": 8505
-      },
-      {
-        "label": "MQTT-DDoS-Connect",
         "precision": 0.9987,
-        "recall": 0.9996,
-        "f1": 0.9992,
-        "support": 41916
+        "recall": 0.933,
+        "f1": 0.9647,
+        "support": 194788,
+        "status": "verified",
+        "detail": "verified (recall 0.933, precision 0.999, support 194788)",
+        "label_caveat": "DDoS-UDP/DoS-UDP DoS/DDoS swap at 4.57% on test"
       },
-      {
+      "DDoS-ICMP": {
+        "label": "DDoS-ICMP",
+        "precision": 0.7787,
+        "recall": 0.9965,
+        "f1": 0.8742,
+        "support": 192730,
+        "status": "not_separable",
+        "detail": "DDoS-ICMP/DoS-ICMP DoS/DDoS swap at 19.08% (recall 0.996, precision 0.779)"
+      },
+      "MQTT-DoS-Connect": {
+        "label": "MQTT-DoS-Connect",
+        "precision": 0.9838,
+        "recall": 0.9957,
+        "f1": 0.9897,
+        "support": 30529,
+        "status": "verified",
+        "detail": "verified (recall 0.996, precision 0.984, support 30529)"
+      },
+      "MQTT-DoS-Publish": {
+        "label": "MQTT-DoS-Publish",
+        "precision": 0.5362,
+        "recall": 0.9989,
+        "f1": 0.6978,
+        "support": 83832,
+        "status": "not_separable",
+        "detail": "MQTT-DoS-Publish/MQTT-DDoS-Publish DoS/DDoS swap at 43.59% (recall 0.999, precision 0.536)"
+      },
+      "MQTT-DDoS-Connect": {
+        "label": "MQTT-DDoS-Connect",
+        "precision": 0.9994,
+        "recall": 0.9972,
+        "f1": 0.9983,
+        "support": 97273,
+        "status": "verified",
+        "detail": "verified (recall 0.997, precision 0.999, support 97273)"
+      },
+      "MQTT-DDoS-Publish": {
         "label": "MQTT-DDoS-Publish",
-        "precision": 0.9862,
-        "recall": 0.1185,
-        "f1": 0.2115,
-        "support": 8416
+        "precision": 0.9641,
+        "recall": 0.1157,
+        "f1": 0.2066,
+        "support": 82348,
+        "status": "not_separable",
+        "detail": "MQTT-DDoS-Publish/MQTT-DoS-Publish DoS/DDoS swap at 43.59% (recall 0.116, precision 0.964)"
       }
-    ],
-    "macro_f1": 0.7448,
-    "accuracy": 0.78
-  },
-  "benign_false_alarm_rate": 0.0,
-  "dos_ddos": {
-    "rows_considered": 1483440,
-    "protocol_family_swaps": 339292,
-    "swap_rate": 0.2287,
-    "note": "Same-protocol DoS vs DDoS swaps; CIC windows often cannot separate attacker count."
-  },
-  "calibration": {
-    "top_label_ece": 0.0563,
-    "mean_variant_confidence": 0.8354,
-    "mean_attack_probability": 0.9778
-  },
-  "latency": {
-    "available": true,
-    "single_row_p50_ms": 20.793,
-    "single_row_p95_ms": 32.346,
-    "batch_512_ms": 453.18,
-    "note": "Local CPU timings, not gateway/edge latency."
-  },
-  "strengths_and_weaknesses": [
-    "This workspace has test captures for 13 of 13 training classes; missing: none.",
-    "Do not quote these numbers as full CICIoMT2024 TEST results.",
-    "Benign false-alarm rate on local Benign_test rows: 0.0000.",
-    "Same-protocol DoS/DDoS swap rate among scored DoS/DDoS rows: 0.2287 (339292/1483440).",
-    "Macro-F1 over classes that appear in this run: 0.7448."
-  ]
+    },
+    "standard": {
+      "min_support": 100,
+      "min_recall": 0.8,
+      "min_precision": 0.8,
+      "max_pair_swap_note": 0.02,
+      "source": "PCAP joblib bundle (Detector_Run_2, run_c53a51becb) test_results_full.json",
+      "note": "Declared classes come from the bundle label space; verified classes meet recall >= 0.80, precision >= 0.80, and support >= 100 on the held-out test split."
+    }
+  }
 }

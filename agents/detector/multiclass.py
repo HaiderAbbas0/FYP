@@ -1,47 +1,35 @@
-"""Compatibility shim: PCAP joblib detector presented as a "multiclass" adapter.
+"""Compatibility adapter presenting the PCAP joblib detector cleanly.
 
-Tests and pipeline evaluation import names from `agents.detector.multiclass`;
-this shim re-exports them backed by the trained joblib bundle in
-`agents/Detector_Run_2/run_c53a51becb/models/`.
+Backed by `agents/Detector_Run_2/run_c53a51becb/models/detector_bundle.joblib`
+and `backend/app/detector.py`.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
 import pandas as pd
 
 _HERE = Path(__file__).resolve()
-_PROJECT_ROOT = _HERE.parents[3]  # agents/detector/multiclass.py -> FYP root
+_PROJECT_ROOT = _HERE.parents[2]  # agents/detector/multiclass.py -> FYP root
+_BACKEND = _PROJECT_ROOT / "backend"
+if str(_BACKEND) not in sys.path:
+    sys.path.insert(0, str(_BACKEND))
+
+from .captures import BENIGN_CAPTURE, SAMPLE_CAPTURES, VARIANT_CLASSES  # noqa: E402
+
 PCAP_DIR = _PROJECT_ROOT / "data" / "pcap_test"
 MODELS_DIR = _PROJECT_ROOT / "agents" / "Detector_Run_2" / "run_c53a51becb" / "models"
 BUNDLE_PATH = MODELS_DIR / "detector_bundle.joblib"
-
-VARIANT_CLASSES = [
-    "Benign",
-    "DoS-SYN",
-    "DoS-TCP",
-    "DoS-UDP",
-    "DoS-ICMP",
-    "DDoS-SYN",
-    "DDoS-TCP",
-    "DDoS-UDP",
-    "DDoS-ICMP",
-    "MQTT-DoS-Connect",
-    "MQTT-DoS-Publish",
-    "MQTT-DDoS-Connect",
-    "MQTT-DDoS-Publish",
-]
-
-# Back-compat name used by tests.
-CIC_COLUMNS = VARIANT_CLASSES
-
 DEFAULT_DETECTOR_MODE = "pcap"
+
+# Back-compat name referenced by unit tests.
+CIC_COLUMNS = VARIANT_CLASSES
 
 
 class FeatureSchemaError(Exception):
@@ -53,91 +41,127 @@ class DetectorUnavailable(Exception):
 
 
 def detector_mode() -> str:
-    return os.getenv("IDS_DETECTOR", "pcap")
+    """Return active detector mode ('pcap' by default, or 'legacy' if requested)."""
+    raw = os.getenv("IDS_DETECTOR", DEFAULT_DETECTOR_MODE).strip().lower()
+    if raw == "legacy":
+        return "legacy"
+    return "pcap"
 
 
 def get_multiclass_detector():
-    """Return a PCAPDetector-like object with a `.info()` and `.sample_capture()`."""
-    sys.path.insert(0, str(MODELS_DIR))
-    from app.detector import PCAPDetector  # noqa: E402
+    """Return the singleton PCAPDetector loaded with the joblib bundle."""
+    from app.detector import get_detector  # noqa: E402
 
-    det = PCAPDetector()
-    det._load_bundle()
+    det = get_detector()
+    try:
+        det._load_bundle()
+    except FileNotFoundError as exc:
+        raise DetectorUnavailable(str(exc)) from exc
     return det
 
 
-def validate_input_frame(frame, expected_columns, model_features):
-    """Back-compat stub: align a frame to the model's feature columns."""
-    missing = [c for c in model_features if c not in frame.columns]
-    if missing:
-        raise FeatureSchemaError(f"missing model features: {missing}")
-    aligned = frame.reindex(columns=expected_columns)
-    return aligned
+def validate_input_frame(frame: pd.DataFrame, expected_columns: list[str], model_features: list[str]) -> pd.DataFrame:
+    """Validate and align a feature frame against expected schema columns."""
+    if frame.empty:
+        raise FeatureSchemaError("input frame contains no rows")
+    present = [c for c in model_features if c in frame.columns]
+    if not present:
+        raise FeatureSchemaError(f"no model features found in frame; expected some of {model_features[:5]}")
+    return frame.reindex(columns=expected_columns)
 
 
-def incidents_from_proba(proba, bundle):
-    """Back-compat stub: map a probability row to an incident dict."""
+def incidents_from_proba(proba: np.ndarray, bundle: dict[str, Any]) -> list[dict[str, Any]]:
+    """Map an (n, K) calibrated probability matrix into hierarchical incident dicts."""
+    P = np.asarray(proba, dtype=np.float64)
+    if P.ndim == 1:
+        P = P[None, :]
     classes = list(bundle.get("classes", VARIANT_CLASSES))
-    row = np.asarray(proba)[0]
-    top = int(np.argmax(row))
-    return {
-        "attack_variant": classes[top] if top < len(classes) else "unknown",
-        "attack_subtype": classes[top] if top < len(classes) else "unknown",
-        "attack_family": "Attack" if classes[top] != "Benign" else "Benign",
-        "attack_binary": "Benign" if classes[top] == "Benign" else "Attack",
-        "confidence": float(row[top]),
-        "attack_probability": float(1.0 - row[0]) if classes[0] == "Benign" else float(row[top]),
-        "confidence_kind": "calibrated",
-        "model_version": str(bundle.get("config_hash", "unknown")),
-    }
+    eval_levels = bundle.get("eval_levels", {})
+    binary_cfg = eval_levels.get("binary")
+    family_cfg = eval_levels.get("family")
+    subtype_cfg = eval_levels.get("subtype")
+
+    benign_idx = classes.index("Benign") if "Benign" in classes else None
+    model_version = str(bundle.get("config_hash", "unknown"))
+
+    out: list[dict[str, Any]] = []
+    for row in P:
+        top = int(np.argmax(row))
+        variant = classes[top] if top < len(classes) else "unknown"
+        if binary_cfg:
+            b_names = binary_cfg["names"]
+            b_mat = np.asarray(binary_cfg["matrix"], dtype=np.float64)
+            b_probs = row @ b_mat
+            atk_col = b_names.index("Attack") if "Attack" in b_names else 1
+            atk_prob = float(b_probs[atk_col])
+            binary = b_names[int(np.argmax(b_probs))]
+        else:
+            atk_prob = float(1.0 - row[benign_idx]) if benign_idx is not None else float(row[top])
+            binary = "Benign" if variant == "Benign" else "Attack"
+
+        if family_cfg:
+            f_names = family_cfg["names"]
+            f_mat = np.asarray(family_cfg["matrix"], dtype=np.float64)
+            family = f_names[int(np.argmax(row @ f_mat))]
+        else:
+            family = "Benign" if variant == "Benign" else ("MQTT-Flood" if "MQTT" in variant else variant.split("-")[0])
+
+        if subtype_cfg:
+            s_names = subtype_cfg["names"]
+            s_mat = np.asarray(subtype_cfg["matrix"], dtype=np.float64)
+            subtype = s_names[int(np.argmax(row @ s_mat))]
+        else:
+            subtype = variant
+
+        out.append({
+            "attack_variant": variant,
+            "attack_subtype": subtype,
+            "attack_family": family,
+            "attack_binary": binary,
+            "confidence": float(row[top]),
+            "attack_probability": atk_prob,
+            "confidence_kind": "calibrated",
+            "model_version": model_version,
+        })
+    return out
 
 
 class MulticlassDetectorAdapter:
-    """Thin wrapper presenting the PCAP detector as the old multiclass adapter."""
+    """Adapter exposing PCAP joblib bundle scoring, info(), and sample_capture()."""
 
-    def __init__(self, bundle: dict[str, Any] | None = None):
-        self.bundle = bundle or {}
-        self._det = PCAPDetector() if "PCAPDetector" in dir() else None
+    def __init__(self, bundle: dict[str, Any] | None = None, bundle_path: Path | str | None = None):
+        from app.detector import PCAPDetector  # noqa: E402
 
-    def info(self):
-        card_path = MODELS_DIR / "model_card.json"
-        card = {}
-        if card_path.exists():
-            import json
+        self._det = PCAPDetector(bundle_path=bundle_path or BUNDLE_PATH)
+        if bundle is not None:
+            self._det._bundle = bundle
 
-            card = json.loads(card_path.read_text(encoding="utf-8"))
-        return {
-            "loaded": True,
-            "active_in_runtime": True,
-            "model": card.get("model_name", "decision_tree"),
-            "class_count": len(VARIANT_CLASSES),
-            "feature_count": len(card.get("features", [])) or 74,
-            "features": card.get("features", []),
-            "classes": VARIANT_CLASSES,
-            "model_kind": card.get("model_kind", "tabular"),
-        }
+    @property
+    def bundle(self) -> dict[str, Any]:
+        return self._det._load_bundle()
 
-    def sample_capture(self, capture: str = "benign", rows: int = 32):
-        """Return a small scored sample from a PCAP capture."""
-        from app.detector import get_detector  # noqa: E402
+    def info(self) -> dict[str, Any]:
+        return self._det.info()
 
-        det = get_detector()
-        path = PCAP_DIR / capture if not Path(capture).is_absolute() else Path(capture)
-        incidents = det.detect_capture(path)[:rows]
-        return {
-            "capture": str(path),
-            "rows": len(incidents),
-            "incidents": incidents,
-        }
+    def score_pcap(self, pcap_path: Path | str, max_packets: int = 2000):
+        return self._det.score_pcap_window(Path(pcap_path), max_packets=max_packets)
+
+    def sample_capture(self, capture: str = "benign", rows: int = 32) -> dict[str, Any]:
+        return self._det.sample_capture(capture=capture, rows=rows)
 
 
-def evaluate_verification():
+def evaluate_verification() -> dict[str, Any]:
     from .verification import evaluate_verification as _ev
+
     return _ev()
 
 
 __all__ = [
     "BUNDLE_PATH",
+    "MODELS_DIR",
+    "PCAP_DIR",
+    "BENIGN_CAPTURE",
+    "SAMPLE_CAPTURES",
     "CIC_COLUMNS",
     "FeatureSchemaError",
     "DetectorUnavailable",
