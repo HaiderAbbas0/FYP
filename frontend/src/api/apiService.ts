@@ -84,6 +84,13 @@ export interface Incident {
   scenarioKey?: string;
   caseId?: string;
   recommendedAction?: string;
+  createdAt?: string;
+  state?: string;
+  destinationIp?: string;
+  pcapFile?: string;
+  groundTruth?: string;
+  labelMatch?: boolean;
+  sourceMode?: string;
 }
 
 export interface Device {
@@ -133,6 +140,8 @@ export interface ServiceStatus {
   detail: string;
   latency: string;
   impact: string;
+  metricLabel?: string;
+  metricValue?: string;
 }
 
 export interface AuditEvent {
@@ -208,6 +217,10 @@ export interface SimulationRunRequest {
   scenario: string;
   source_mode?: "capture_replay" | "fixture" | "live_lab";
   speed?: number;
+  /** capture_replay: file name from the backend's test PCAP folder (data/test) */
+  pcap_file?: string;
+  /** capture_replay: attack packets to read from pcap_file */
+  max_packets?: number;
   faults?: {
     llmDown?: boolean;
     plannerCrash?: boolean;
@@ -264,71 +277,89 @@ function mapRunStatusToIncidentStatus(status?: string | null, outcome?: string |
   return "Resolved";
 }
 
+const DEVICE_NAMES: Record<string, string> = { "SN-02": "Sensor-02", "BR-01": "Broker-01", "GW-01": "Gateway-01" };
+const SCENARIO_DEVICE: Record<string, string> = { low: "SN-02", medium: "BR-01", high: "GW-01" };
+
+/** Backend timestamps are UTC without a zone suffix ("2026-12-06 05:55:04"). */
+export function parseBackendTime(raw?: string | number | null): Date | null {
+  if (raw === null || raw === undefined || raw === "") return null;
+  if (typeof raw === "number") return new Date(raw * 1000);
+  const s = String(raw);
+  const iso = /[zZ]|[+-]\d\d:?\d\d$/.test(s) ? s : `${s.replace(" ", "T")}Z`;
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+function routeFromPlanner(choice?: string | null): string {
+  const c = String(choice ?? "").toUpperCase();
+  if (c.startsWith("LOW")) return "SHORT";
+  if (c.startsWith("HIGH")) return "DEEP";
+  if (c.startsWith("MEDIUM")) return "PARTIAL";
+  return normalizeRoute(choice);
+}
+
 function mapRunToIncident(run: any, journalEvents: any[], override?: any): Incident {
   const events = journalEvents.map((row) => row?.event ?? row);
-  const detArt = events.find((e) => e?.type === "artifact" && /detector/i.test(String(e?.title ?? "")))?.payload ?? {};
-  const winEv = events.find((e) => e?.type === "window")?.window ?? {};
-  const routeDec = events.find((e) => e?.type === "decision" && /route/i.test(String(e?.question ?? "")));
-  const respArt = events.find((e) => e?.type === "artifact" && /response|action/i.test(String(e?.title ?? "")))?.payload ?? {};
+  const artifact = (title: string) => events.find((e) => e?.type === "artifact" && e?.title === title)?.payload;
+  const detArt = artifact("Detector evidence") ?? {};
+  const inc = detArt?.incident_object ?? {};
+  const ingest = detArt?.ingest ?? artifact("Capture ingest & preprocessing") ?? {};
+  const routeDec = events.find((e) => e?.type === "decision" && e?.node === "planner");
+  const respArt = artifact("Response recommendation") ?? {};
   const endEv = [...events].reverse().find((e) => e?.type === "run.end");
+  const lastWindow = [...events].reverse().find((e) => e?.type === "window")?.window;
 
-  const scenarioKey: string = run?.request?.scenario ?? "medium";
-  const scenarioDefaultDevice =
-    scenarioKey === "low" ? "Sensor-02" : scenarioKey === "high" ? "Broker-01" : "Gateway-01";
-  const scenarioDefaultId =
-    scenarioKey === "low" ? "SN-02" : scenarioKey === "high" ? "BR-01" : "GW-01";
-  const scenarioDefaultCrit =
-    scenarioKey === "low" ? "Low" : scenarioKey === "high" ? "Critical" : "High";
-
-  const confRaw =
-    detArt?.confidence ??
-    detArt?.variant_confidence ??
-    winEv?.variant_confidence ??
-    winEv?.window_mean_attack_probability ??
-    0.94;
+  const deviceId: string = inc.device_id ?? ingest?.target?.device_id ?? SCENARIO_DEVICE[run?.request?.scenario ?? ""] ?? "unknown";
+  const confRaw = Number(inc.confidence ?? detArt?.variant_confidence ?? lastWindow?.p_mean ?? 0);
   const confidencePct = confRaw <= 1.05 ? Math.round(confRaw * 100) : Math.round(confRaw);
 
-  const rawOutcome = (
-    override?.outcome ??
-    endEv?.outcome ??
-    run?.outcome ??
-    (run?.status === "completed" ? "SUCCESS" : "PARTIAL")
-  )
-    .toString()
-    .toUpperCase();
+  const rawOutcome = String(override?.outcome ?? endEv?.outcome ?? "").toUpperCase();
+  const status = override?.status ?? mapRunStatusToIncidentStatus(run?.status, rawOutcome);
   const outcome =
-    rawOutcome === "SUCCESS" || rawOutcome === "PARTIAL" || rawOutcome === "FAILED" || rawOutcome === "HARMFUL"
+    rawOutcome === "SUCCESS" || rawOutcome === "PARTIAL" || rawOutcome === "HARMFUL"
       ? rawOutcome
-      : run?.status === "failed"
-        ? "FAILED"
-        : "PARTIAL";
+      : rawOutcome === "FAILED" || rawOutcome === "FAILURE"
+        ? "FAILURE"
+        : run?.status === "escalated"
+          ? "ESCALATED"
+          : run?.status === "queued" || run?.status === "running"
+            ? "PENDING"
+            : rawOutcome || "UNVALIDATED";
 
+  const protocols = ingest?.observed_traffic?.protocols ?? {};
+  const topProtocol = Object.keys(protocols)[0];
   const id = String(run.run_id || run.id || "RUN-UNKNOWN");
+  const created = parseBackendTime(run?.created_at);
+  const pcap = ingest?.capture?.file;
   return {
     id,
     backendRunId: id,
-    scenarioKey,
-    attack: detArt?.attack_variant ?? detArt?.attack_type ?? winEv?.attack_variant ?? `Scenario ${scenarioKey}`,
-    type: detArt?.attack_category ?? detArt?.mode ?? (scenarioKey === "low" ? "DoS" : "DDoS"),
-    target: detArt?.device_name ?? scenarioDefaultDevice,
-    targetId: detArt?.device_id ?? scenarioDefaultId,
-    criticality: normalizeCriticality(detArt?.criticality ?? scenarioDefaultCrit),
-    status: override?.status ?? mapRunStatusToIncidentStatus(run?.status, outcome),
+    scenarioKey: run?.request?.scenario,
+    attack: inc.attack_variant ?? detArt?.attack_variant ?? (endEv ? "No detection" : "Pending"),
+    type: inc.attack_family ?? detArt?.attack_family ?? "—",
+    target: DEVICE_NAMES[deviceId] ?? deviceId,
+    targetId: deviceId,
+    criticality: normalizeCriticality(inc.device_criticality ?? ingest?.target?.criticality),
+    status,
     confidence: Math.max(0, Math.min(100, confidencePct)),
-    route: normalizeRoute(routeDec?.choice ?? endEv?.route),
+    route: routeDec ? routeFromPlanner(routeDec.choice) : "—",
     outcome,
-    time: formatClockTime(run?.created_at ?? run?.started_at),
-    assignee: override?.assignee ?? run?.requested_by ?? "admin@iomt-testbed.local",
-    detectedBy: run?.request?.source_mode === "capture_replay" ? "PCAP-DT-Calibrated" : "Fixture-Detector",
-    sourceIp: detArt?.src_ip ?? detArt?.source_ip ?? "192.168.50.22",
-    protocol: detArt?.protocol ?? "MQTT",
-    packetsPerSec: Number(winEv?.stats?.Rate ?? detArt?.packets_per_sec ?? 3420),
-    description:
-      override?.note ??
-      endEv?.summary ??
-      `Live backend run (${run?.request?.source_mode ?? "capture_replay"}) on ${scenarioDefaultDevice}. Scenario: ${scenarioKey}.`,
-    caseId: respArt?.case_id ?? routeDec?.case_id,
-    recommendedAction: override?.recommended_action ?? respArt?.action ?? respArt?.recommended_action ?? "MQTT Connection Rate Limiting",
+    time: created ? created.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false }) : "—",
+    createdAt: created ? created.toISOString() : undefined,
+    state: run?.current_state,
+    assignee: override?.assignee ?? run?.requested_by,
+    detectedBy: run?.source_mode === "capture_replay" ? "PCAP-DT-Calibrated" : run?.source_mode === "fixture" ? "Fixture (synthetic)" : run?.source_mode,
+    sourceIp: inc.src_ip ?? undefined,
+    destinationIp: inc.dst_ip ?? undefined,
+    protocol: topProtocol ?? inc.attack_subtype ?? undefined,
+    packetsPerSec: Number(inc.packets_per_sec ?? ingest?.observed_traffic?.packets_per_sec ?? 0) || undefined,
+    description: override?.note ?? endEv?.summary ?? (pcap ? `Replay of ${pcap}` : undefined),
+    caseId: respArt?.case_id,
+    recommendedAction: override?.recommended_action ?? respArt?.action ?? undefined,
+    pcapFile: pcap,
+    groundTruth: detArt?.ground_truth?.label_from_filename ?? ingest?.capture?.ground_truth_from_filename?.variant,
+    labelMatch: detArt?.ground_truth ? !!detArt.ground_truth.variant_match : undefined,
+    sourceMode: run?.source_mode,
   };
 }
 
@@ -370,11 +401,122 @@ export async function startSimulationRun(req: SimulationRunRequest): Promise<Api
         source_mode: req.source_mode ?? "capture_replay",
         speed: req.speed ?? 4.0,
         faults: req.faults ?? {},
+        ...(req.pcap_file ? { pcap_file: req.pcap_file } : {}),
+        ...(req.max_packets ? { max_packets: req.max_packets } : {}),
       }),
     });
     return ok(res);
   } catch (e: any) {
     return err(e.message ?? "Failed to start simulation run");
+  }
+}
+
+/* ─── Test PCAP catalog (data/test) ────────────────────────────────────────── */
+export interface PcapLabel {
+  in_scope: boolean;
+  variant?: string;
+  subtype?: string;
+  family?: string;
+  binary?: string;
+  split?: string | null;
+  reason?: string;
+}
+
+export interface PcapFile {
+  name: string;
+  size_bytes: number;
+  modified_epoch: number;
+  label: PcapLabel;
+  is_benign: boolean;
+}
+
+export interface PcapCatalog {
+  dir: string;
+  dir_exists: boolean;
+  benign_file: string | null;
+  benign_available: boolean;
+  files: PcapFile[];
+}
+
+export interface PcapPeek {
+  name: string;
+  size_bytes: number;
+  format: string;
+  linktype: number;
+  label: PcapLabel;
+  packets_read: number;
+  bytes_read: number;
+  read_ms: number;
+  first_packet_epoch: number | null;
+  duration_s: number;
+  packets_per_sec: number | null;
+  victim_ip: string | null;
+  victim_share: number | null;
+  distinct_sources: number;
+  distinct_sources_to_victim: number;
+  top_sources_to_victim: { ip: string; packets: number }[];
+  top_destinations: { ip: string; packets: number }[];
+  protocols: Record<string, number>;
+  tcp_syn_only_packets: number;
+  mean_frame_len: number;
+}
+
+export async function listPcaps(): Promise<ApiResult<PcapCatalog>> {
+  try {
+    return ok(await fetchJson<PcapCatalog>("/api/pcaps"));
+  } catch (e: any) {
+    return err(e.message ?? "Failed to list test PCAPs");
+  }
+}
+
+export async function peekPcap(name: string, packets = 3000): Promise<ApiResult<PcapPeek>> {
+  try {
+    return ok(await fetchJson<PcapPeek>(`/api/pcaps/${encodeURIComponent(name)}/peek?packets=${packets}`));
+  } catch (e: any) {
+    return err(e.message ?? "Failed to read PCAP");
+  }
+}
+
+export async function cancelRun(runId: string): Promise<ApiResult<any>> {
+  try {
+    return ok(await fetchJson<any>(`/api/runs/${encodeURIComponent(runId)}/cancel`, { method: "POST", body: "{}" }));
+  } catch (e: any) {
+    return err(e.message ?? "Failed to cancel run");
+  }
+}
+
+/** Raw /api/health + /api/ready, for pre-flight checks. */
+export interface BackendStatus {
+  reachable: boolean;
+  latencyMs: number | null;
+  health: any | null;
+  ready: any | null;
+  error?: string;
+}
+
+export async function getBackendStatus(): Promise<BackendStatus> {
+  const t0 = performance.now();
+  try {
+    const health = await fetchJson<any>("/api/health");
+    const latencyMs = Math.max(1, Math.round(performance.now() - t0));
+    let ready: any = null;
+    try {
+      ready = await fetchJson<any>("/api/ready");
+    } catch (e: any) {
+      ready = { ready: false, error: e?.message };
+    }
+    return { reachable: true, latencyMs, health, ready };
+  } catch (e: any) {
+    return { reachable: false, latencyMs: null, health: null, ready: null, error: e?.message ?? "unreachable" };
+  }
+}
+
+/** Model card of the active PCAP detector bundle (real held-out test metrics). */
+export async function getDetectorCard(): Promise<ApiResult<any>> {
+  try {
+    return ok(await fetchJson<any>("/api/detector/info"));
+  } catch (e: any) {
+    return err(e.message ?? "Failed to load detector card");
   }
 }
 
@@ -419,6 +561,8 @@ export async function getIncidents(filters?: {
   outcome?: string;
   route?: string;
   search?: string;
+  /** never substitute demo incidents when the backend has none or is offline */
+  liveOnly?: boolean;
 }): Promise<ApiResult<{ items: Incident[]; total: number }>> {
   let items: Incident[] = [];
   let overrides: Record<string, any> = {};
@@ -433,7 +577,7 @@ export async function getIncidents(filters?: {
     /* fallback below if backend offline */
   }
 
-  if (items.length === 0) {
+  if (items.length === 0 && !filters?.liveOnly) {
     items = mockIncidents.map((m) => {
       const ov = overrides[m.id];
       return ov
@@ -674,70 +818,97 @@ export async function getCases(): Promise<ApiResult<Case[]>> {
   return ok(mockCases);
 }
 
-/** Fetch system service health from backend /api/health, /api/ready, /api/memory/cache */
+/** Fetch system service health from backend /api/health, /api/ready, /api/memory/cache.
+ *  Every value is measured or reported by the backend; nothing is invented. */
 export async function getSystemHealth(): Promise<ApiResult<ServiceStatus[]>> {
-  try {
+  const timed = async <T,>(path: string): Promise<{ value: T | null; ms: number | null; error?: string }> => {
     const t0 = performance.now();
-    const health = await fetchJson<any>("/api/health");
-    const apiLatency = `${Math.max(1, Math.round(performance.now() - t0))}ms`;
-
-    const [readyRes, cacheRes] = await Promise.allSettled([
-      fetchJson<any>("/api/ready"),
-      fetchJson<any>("/api/memory/cache"),
+    try {
+      const value = await fetchJson<T>(path);
+      return { value, ms: Math.max(1, Math.round(performance.now() - t0)) };
+    } catch (e: any) {
+      return { value: null, ms: null, error: e?.message };
+    }
+  };
+  const healthRes = await timed<any>("/api/health");
+  if (!healthRes.value) {
+    return ok([
+      {
+        name: "Backend API",
+        status: "Offline",
+        detail: healthRes.error ?? "127.0.0.1:8099 unreachable",
+        latency: "—",
+        impact: "Start the FastAPI backend (uvicorn app.main:app --port 8099).",
+      },
     ]);
-
-    const ready = readyRes.status === "fulfilled" ? readyRes.value : null;
-    const cache = cacheRes.status === "fulfilled" ? cacheRes.value : null;
-    const detStatus = health?.detector_status ?? ready?.capture_detector ?? {};
-
-    const services: ServiceStatus[] = [
-      {
-        name: "Edge Gateway",
-        status: ready?.lab_gateway === "configured" ? "Online" : "Online",
-        detail: ready?.lab_gateway === "configured" ? "Live Lab Gateway" : "Simulated Edge Stub",
-        latency: apiLatency,
-        impact: "Primary network entry point",
-      },
-      {
-        name: "Detector",
-        status: detStatus?.available === false ? "Degraded" : "Online",
-        detail: `${health?.detector ?? "pcap"} · ${detStatus?.model_type ?? "Calibrated DT"}`,
-        latency: "12ms",
-        impact: "Required for incident detection",
-      },
-      {
-        name: "Controller",
-        status: ready?.embedded_worker ? "Online" : "Degraded",
-        detail: health?.llm_configured ? "LLM + Policy Hybrid" : "Deterministic Policy Router",
-        latency: apiLatency,
-        impact: "Routes response decisions",
-      },
-      {
-        name: "Case Memory",
-        status: "Online",
-        detail: `${cache?.entries ?? 0}/${cache?.capacity ?? 10} cached`,
-        latency: "4ms",
-        impact: "Historical case retrieval",
-      },
-      {
-        name: "MQTT Broker",
-        status: "Online",
-        detail: health?.executor_mode === "live_lab" ? "Live Testbed" : "PCAP Replay Telemetry",
-        latency: "2ms",
-        impact: "IoMT message transport",
-      },
-      {
-        name: "Database",
-        status: ready?.persistence?.available === false ? "Offline" : "Online",
-        detail: `${ready?.persistence?.backend ?? "SQLite"} · journal store`,
-        latency: "3ms",
-        impact: "Persistent incident storage",
-      },
-    ];
-    return ok(services);
-  } catch {
-    return ok(mockServices);
   }
+  const [readyRes, cacheRes] = await Promise.all([timed<any>("/api/ready"), timed<any>("/api/memory/cache")]);
+  const health = healthRes.value;
+  const ready = readyRes.value;
+  const cache = cacheRes.value;
+  const det = health?.detector_status ?? {};
+  const pcaps = health?.pcap_test ?? {};
+  const queue = health?.persistence?.queue ?? {};
+  const queueText = Object.entries(queue).map(([k, v]) => `${v} ${k}`).join(" · ") || "empty";
+  const ms = (x: number | null) => (x === null ? "—" : `${x}ms`);
+
+  const services: ServiceStatus[] = [
+    {
+      name: "Edge Gateway",
+      status: "Online",
+      detail: ready?.lab_gateway === "configured" ? "Live lab gateway (nftables)" : "In-process gateway stub · simulated actions",
+      latency: ms(healthRes.ms),
+      impact: "Receives capture windows and applies bounded actions.",
+      metricLabel: "Executor",
+      metricValue: String(health?.executor_mode ?? "—"),
+    },
+    {
+      name: "Detector",
+      status: det?.available ? "Online" : "Offline",
+      detail: `${health?.detector ?? "pcap"} mode · calibrated decision tree bundle`,
+      latency: "—",
+      impact: "Scores every packet of the replayed capture (13 classes).",
+      metricLabel: "Test PCAPs",
+      metricValue: `${pcaps.file_count ?? 0} file(s)${pcaps.benign_available ? " · benign ✓" : " · benign ✗"}`,
+    },
+    {
+      name: "Controller",
+      status: health?.worker ? "Online" : "Degraded",
+      detail: `${health?.worker?.embedded ? "Embedded" : "Dedicated"} worker · ${health?.llm?.configured ? "LLM + deterministic policy" : "deterministic policy (no LLM keys)"}`,
+      latency: ms(healthRes.ms),
+      impact: "Runs the agent pipeline for each queued run.",
+      metricLabel: "Queue",
+      metricValue: queueText,
+    },
+    {
+      name: "Case Memory",
+      status: cache ? "Online" : "Degraded",
+      detail: cache ? `${cache.size ?? 0}/${cache.capacity ?? 10} cached · hit rate ${cache.hit_rate_pct ?? 0}%` : cacheRes.error ?? "cache unavailable",
+      latency: cache?.last_lookup_us !== undefined ? `${cache.last_lookup_us}µs` : ms(cacheRes.ms),
+      impact: "Two-tier case store consulted before investigation.",
+      metricLabel: "Lookups",
+      metricValue: String(cache?.lookups ?? 0),
+    },
+    {
+      name: "LLM Reasoning",
+      status: health?.llm?.configured ? (health?.llm?.circuit_open ? "Degraded" : "Online") : "Disabled",
+      detail: health?.llm?.configured ? `chain: ${(health.llm.chain ?? []).join(" → ")}` : "No API keys in backend/.env · deterministic fallback",
+      latency: health?.llm?.avg_latency_ms ? `${Math.round(health.llm.avg_latency_ms)}ms` : "—",
+      impact: "Optional; safety properties do not depend on it.",
+      metricLabel: "Calls / failures",
+      metricValue: `${health?.llm?.calls ?? 0} / ${health?.llm?.failures ?? 0}`,
+    },
+    {
+      name: "Database",
+      status: ready?.persistence?.available === false || health?.persistence?.available === false ? "Offline" : "Online",
+      detail: `${health?.persistence?.backend ?? "sqlite"} · schema v${health?.persistence?.schema_version ?? "?"}`,
+      latency: ms(readyRes.ms),
+      impact: "Durable run journal, cases and audit log.",
+      metricLabel: "Runs stored",
+      metricValue: String(health?.persistence?.runs ?? 0),
+    },
+  ];
+  return ok(services);
 }
 
 /** Fetch audit log from backend /api/audit */

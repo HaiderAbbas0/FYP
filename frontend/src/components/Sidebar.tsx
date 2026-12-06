@@ -209,9 +209,9 @@ export default function Sidebar({ screen, onNavigate, collapsed, onToggle }: Pro
       {/* Demo data notice */}
       {!collapsed && (
         <div className="px-3 pt-3">
-          <div className="demo-banner w-full justify-center" title="This deployment is wired to the demonstration data layer">
+          <div className="demo-banner w-full justify-center" title="Overview, Attack Simulation and System are fully live. Other pages may fall back to demonstration data when the backend has none.">
             <span aria-hidden>{icons.info}</span>
-            Demo Data
+            Live runs · some demo pages
           </div>
         </div>
       )}

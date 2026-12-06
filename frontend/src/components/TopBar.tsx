@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from "react";
 import type { Screen } from "../types";
 import { useAuth } from "../auth/AuthContext";
 import type { Notification } from "../api/apiService";
-import { getNotifications } from "../api/apiService";
+import { getNotifications, getIncidents, getBackendStatus } from "../api/apiService";
 
 const PAGE_LABELS: Partial<Record<Screen, string>> = {
   dashboard: "Security Overview",
@@ -41,6 +41,23 @@ export default function TopBar({ screen, onNavigate, onToggleSidebar }: Props) {
   const [time, setTime] = useState(new Date());
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [bellOpen, setBellOpen] = useState(false);
+  const [activeIncident, setActiveIncident] = useState<string | null>(null);
+  const [online, setOnline] = useState<boolean | null>(null);
+
+  // Real runtime status + newest active incident (no demo values).
+  useEffect(() => {
+    let alive = true;
+    const load = async () => {
+      const [st, inc] = await Promise.all([getBackendStatus(), getIncidents({ liveOnly: true })]);
+      if (!alive) return;
+      setOnline(st.reachable && !!st.ready?.ready);
+      const act = (inc.data?.items ?? []).find((i) => i.status === "Investigating" || i.status === "Escalated");
+      setActiveIncident(act?.id ?? null);
+    };
+    load();
+    const t = setInterval(load, 20000);
+    return () => { alive = false; clearInterval(t); };
+  }, []);
   const bellRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -99,18 +116,23 @@ export default function TopBar({ screen, onNavigate, onToggleSidebar }: Props) {
 
       <div className="flex shrink-0 items-center gap-2.5">
         {/* Active incident indicator */}
+        {activeIncident && (
         <button
           type="button"
-          onClick={() => onNavigate("incident-overview")}
+          onClick={() => {
+            sessionStorage.setItem("medisoc_selected_incident_id", activeIncident);
+            onNavigate("incident-overview");
+          }}
           className="badge hidden md:inline-flex transition-colors"
           style={{ background: "var(--critical-bg)", borderColor: "var(--critical-line)", color: "var(--critical)" }}
           onMouseEnter={(e) => (e.currentTarget.style.background = "rgba(255,90,90,0.18)")}
           onMouseLeave={(e) => (e.currentTarget.style.background = "var(--critical-bg)")}
-          title="Active critical incident"
+          title="Most recent active or escalated run"
         >
           <span className="dot pulse-critical" style={{ background: "var(--critical)" }} aria-hidden />
-          INC-104
+          {activeIncident}
         </button>
+        )}
 
         {/* Runtime status */}
         <div
@@ -118,8 +140,8 @@ export default function TopBar({ screen, onNavigate, onToggleSidebar }: Props) {
           style={{ background: "var(--surface)", border: "1px solid var(--border)" }}
           title="Agent runtime status"
         >
-          <span className="dot status-pulse" style={{ background: "var(--success)" }} aria-hidden />
-          <span className="mono text-[11px] font-semibold uppercase tracking-wider text-[var(--text-3)]">Online</span>
+          <span className={`dot ${online ? "status-pulse" : ""}`} style={{ background: online === null ? "var(--text-4)" : online ? "var(--success)" : "var(--critical)" }} aria-hidden />
+          <span className="mono text-[11px] font-semibold uppercase tracking-wider text-[var(--text-3)]">{online === null ? "Checking" : online ? "Online" : "Offline"}</span>
         </div>
 
         {/* Clock */}

@@ -1,5 +1,4 @@
 import React, { useState, useEffect } from "react";
-import { services as seedServices } from "../data/mock";
 import { getSystemHealth, getSocSettings, saveSocSettings, type ServiceStatus, type SocSettings } from "../api/apiService";
 import type { Screen } from "../types";
 import { useAuth } from "../auth/AuthContext";
@@ -38,6 +37,17 @@ const serviceIcons: Record<string, React.ReactNode> = {
     <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.2">
       <path d="M2 9h2M14 9h2M9 2v2M9 14v2M4.93 4.93l1.41 1.41M11.66 11.66l1.41 1.41M4.93 13.07l1.41-1.41M11.66 6.34l1.41-1.41" strokeLinecap="round" />
       <circle cx="9" cy="9" r="2.5" />
+    </svg>
+  ),
+  "LLM Reasoning": (
+    <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.2">
+      <path d="M9 2.5l1.6 3.4 3.7.5-2.7 2.6.7 3.7L9 11l-3.3 1.7.7-3.7L3.7 6.4l3.7-.5z" strokeLinejoin="round" />
+    </svg>
+  ),
+  "Backend API": (
+    <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.2">
+      <rect x="3" y="3" width="12" height="5" rx="1.5" />
+      <rect x="3" y="10" width="12" height="5" rx="1.5" />
     </svg>
   ),
   "Database": (
@@ -122,17 +132,24 @@ function PasswordInput({
 export default function SystemHealth({ onNavigate }: Props) {
   const { user, changePassword } = useAuth();
   const [tab, setTab] = useState<"health" | "settings" | "security">("settings");
-  const [serviceList, setServiceList] = useState<ServiceStatus[]>(seedServices);
+  const [serviceList, setServiceList] = useState<ServiceStatus[]>([]);
+  const [checkedAt, setCheckedAt] = useState<Date | null>(null);
 
   useEffect(() => {
     let active = true;
-    getSystemHealth().then((res) => {
-      if (active && res.data && res.data.length > 0) setServiceList(res.data);
-    });
-    return () => { active = false; };
+    const load = () =>
+      getSystemHealth().then((res) => {
+        if (!active) return;
+        setServiceList(res.data ?? []);
+        setCheckedAt(new Date());
+      });
+    load();
+    const timer = setInterval(load, 15000);
+    return () => { active = false; clearInterval(timer); };
   }, []);
 
-  const allNominal = serviceList.every((s) => s.status === "Online");
+  // "Disabled" (e.g. optional LLM keys not configured) is not a degradation.
+  const allNominal = serviceList.length > 0 && serviceList.every((s) => s.status === "Online" || s.status === "Disabled");
 
   // Change Password Form State
   const [currentPassword, setCurrentPassword] = useState("");
@@ -253,7 +270,8 @@ export default function SystemHealth({ onNavigate }: Props) {
             }}
           >
             <span className={`dot ${allNominal ? "dot-online" : ""}`} style={!allNominal ? { background: "var(--critical)" } : undefined} aria-hidden />
-            {allNominal ? "ALL MICROSERVICES NOMINAL" : "SERVICE DEGRADATION"}
+            {serviceList.length === 0 ? "CHECKING SERVICES" : allNominal ? "ALL SERVICES NOMINAL" : "SERVICE DEGRADATION"}
+            {checkedAt && <span className="mono ml-1 font-normal opacity-70">· {checkedAt.toLocaleTimeString([], { hour12: false })}</span>}
           </span>
         </div>
 
@@ -533,8 +551,12 @@ export default function SystemHealth({ onNavigate }: Props) {
         {/* TAB: SERVICE HEALTH TELEMETRY */}
         {tab === "health" && (
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+            {serviceList.length === 0 && (
+              <div className="panel p-5 text-[13px] text-[var(--text-4)]">Checking backend services…</div>
+            )}
             {serviceList.map((s) => {
-              const online = s.status === "Online";
+              const online = s.status === "Online" || s.status === "Disabled";
+              const tone = s.status === "Online" ? "var(--success)" : s.status === "Disabled" ? "var(--text-4)" : s.status === "Degraded" ? "var(--warning)" : "var(--critical)";
               return (
                 <div key={s.name} className="panel flex flex-col justify-between p-5">
                   <div>
@@ -549,12 +571,12 @@ export default function SystemHealth({ onNavigate }: Props) {
                       <span
                         className="badge shrink-0"
                         style={{
-                          background: online ? "var(--low-bg)" : "var(--critical-bg)",
-                          borderColor: online ? "var(--low-line)" : "var(--critical-line)",
-                          color: online ? "var(--success)" : "var(--critical)",
+                          background: s.status === "Online" ? "var(--low-bg)" : s.status === "Disabled" ? "var(--surface-3)" : s.status === "Degraded" ? "var(--medium-bg)" : "var(--critical-bg)",
+                          borderColor: s.status === "Online" ? "var(--low-line)" : s.status === "Disabled" ? "var(--border-2)" : s.status === "Degraded" ? "var(--medium-line)" : "var(--critical-line)",
+                          color: tone,
                         }}
                       >
-                        <span className="dot" style={{ background: online ? "var(--success)" : "var(--critical)" }} aria-hidden />
+                        <span className="dot" style={{ background: tone }} aria-hidden />
                         {s.status}
                       </span>
                     </div>
@@ -567,10 +589,12 @@ export default function SystemHealth({ onNavigate }: Props) {
                         <span className="text-[var(--text-4)]">Latency</span>
                         <span className="mono font-bold" style={{ color: online ? "var(--success)" : "var(--critical)" }}>{s.latency}</span>
                       </div>
-                      <div className="flex items-center justify-between text-[13px]">
-                        <span className="text-[var(--text-4)]">Uptime</span>
-                        <span className="mono font-bold text-[var(--text)]">99.98%</span>
-                      </div>
+                      {s.metricLabel && (
+                        <div className="flex items-center justify-between gap-3 text-[13px]">
+                          <span className="shrink-0 text-[var(--text-4)]">{s.metricLabel}</span>
+                          <span className="mono truncate text-right font-bold text-[var(--text)]" title={s.metricValue}>{s.metricValue}</span>
+                        </div>
+                      )}
                     </div>
                   </div>
 
