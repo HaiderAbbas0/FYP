@@ -38,7 +38,13 @@ class AuthManager:
         self.dev_local = os.getenv("IDS_AUTH_DEV_LOCALHOST", "false").lower() == "true"
         self.secret = os.getenv("IDS_SESSION_SECRET", "").encode()
         self.revoked: dict[str, float] = {}
-        self.origins = set(json.loads(os.getenv("IDS_AUTH_TRUSTED_ORIGINS_JSON", '["http://localhost:5173", "http://127.0.0.1:5173", "http://localhost:8443", "http://127.0.0.1:8443", "http://localhost:5178"]')))
+        # The project's own local dev frontends (frontend/ on 5178, root app on 8443,
+        # Vite default 5173) are always trusted; IDS_AUTH_TRUSTED_ORIGINS_JSON adds
+        # to this list instead of replacing it, so copying .env.example cannot lock
+        # the dashboard out of starting runs.
+        local_frontends = {f"http://{host}:{port}" for host in ("localhost", "127.0.0.1") for port in (5178, 5173, 8443)}
+        configured = json.loads(os.getenv("IDS_AUTH_TRUSTED_ORIGINS_JSON", "[]") or "[]")
+        self.origins = local_frontends | {str(o).rstrip("/") for o in configured}
         self.ttl = min(3600, max(60, int(os.getenv("IDS_SESSION_TTL_S", "900"))))
 
     def authenticate(self, request: Request) -> Principal:

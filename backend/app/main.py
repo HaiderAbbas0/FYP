@@ -28,7 +28,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from .config import settings
+from .config import settings, ENV_FILE
 from .detector import (
     get_detector,
     get_multiclass_detector,
@@ -51,6 +51,8 @@ from .schemas import RunRequest
 from .auth import AuthManager
 from .worker_runtime import RunWorkerService
 from .sources import prepare
+from . import pcap_catalog
+from .detector import window_stream_payload as _window_payload
 from .manifest import freeze, CODE_HASH
 from .executor import StubExecutor, ExecutionRejected
 from .lab_gateway import HttpLabExecutor
@@ -271,11 +273,12 @@ async def health() -> dict:
         "specialist_execution": os.getenv('SPECIALIST_EXECUTION', 'process'),
         "authentication": {'configured': bool(AUTH.keys), 'local_development': AUTH.dev_local},
         "worker": {'embedded': WORKERS is not None, 'concurrency': WORKERS.concurrency if WORKERS else 0},
-        "llm": LLM.stats(),
+        "llm": {**LLM.stats(), "env_file_loaded": bool(ENV_FILE)},
         "thresholds": settings.thresholds.__dict__,
         "verified_case_reuse_enabled": settings.enable_verified_reuse,
         "detector": detector_mode(),
         "detector_status": multiclass_runtime_status(),
+        "pcap_test": {k: v for k, v in pcap_catalog.list_pcaps().items() if k != "files"} | {"file_count": len(pcap_catalog.list_pcaps()["files"])},
         "note": (
             "The runtime needs an operator API key or explicit localhost development access. Without LLM keys every "
             "agent takes its deterministic path: retrieval + rule-based fusion + the policy action "
@@ -306,6 +309,23 @@ async def scenarios() -> dict:
             for s in SCENARIOS.values()
         ]
     }
+
+
+@app.get("/api/pcaps")
+async def list_test_pcaps() -> dict:
+    """Captures in the test PCAP folder (data/test), labelled from their file names."""
+    return await asyncio.to_thread(pcap_catalog.list_pcaps)
+
+
+@app.get("/api/pcaps/{name}/peek")
+async def peek_test_pcap(name: str, packets: int = Query(default=2000, ge=50, le=50000)) -> dict:
+    """Summarise the first packets of one real capture: victim IP, sources, protocols."""
+    try:
+        return await asyncio.to_thread(pcap_catalog.peek, name, packets)
+    except FileNotFoundError as exc:
+        raise HTTPException(404, str(exc)) from None
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
 
 
 @app.get("/api/detector/info")
@@ -535,7 +555,27 @@ async def _execute_leased_run(record: dict, cancel_event: asyncio.Event) -> None
             await asyncio.to_thread(RUNS.freeze_manifest, run_id, manifest)
             await asyncio.to_thread(RUNS.append, run_id, {'type': 'artifact', 'node': 'planner', 'title': 'Frozen run manifest', 'payload': manifest, 'ts': 0}, owner)
             if event is None:
-                await asyncio.to_thread(RUNS.append, run_id, {'type': 'run.end', 'outcome': 'UNVALIDATED', 'summary': 'No detection in the source timeline.', 'ts': 0}, owner)
+                # Still show the scored timeline (e.g. a benign capture) so the
+                # dashboard can display why nothing was escalated.
+                ingest = payload.get('ingest') if isinstance(payload, dict) else None
+                t = 0.0
+                await asyncio.to_thread(RUNS.append, run_id, {'type': 'run.start', 'runId': run_id, 'scenario': req.scenario, 'sourceMode': req.source_mode, 'ts': t}, owner)
+                await asyncio.to_thread(RUNS.append, run_id, {'type': 'node.enter', 'node': 'gateway', 'label': 'Reading capture windows', 'ts': t}, owner)
+                if ingest:
+                    await asyncio.to_thread(RUNS.append, run_id, {'type': 'artifact', 'node': 'gateway', 'title': 'Capture ingest & preprocessing', 'payload': ingest, 'ts': t}, owner)
+                await asyncio.to_thread(RUNS.append, run_id, {'type': 'node.enter', 'node': 'detector', 'label': 'Scoring flows', 'ts': t}, owner)
+                _notify_run(run_id)
+                for w in windows or []:
+                    if cancel_event.is_set():
+                        break
+                    await asyncio.sleep(0.35 / req.speed)
+                    t += 0.35 / req.speed
+                    await asyncio.to_thread(RUNS.append, run_id, {'type': 'window', 'window': _window_payload(w), 'ts': round(t, 3)}, owner)
+                    await asyncio.to_thread(RUNS.append, run_id, {'type': 'log', 'level': 'info', 'agent': 'detector', 'msg': f"[window w{w.index}] variant={getattr(w, 'attack_variant', None) or '?'} p_mean={w.p_mean:.3f} attack_pkts={w.predicted_attack_rows}/{w.rows}", 'ts': round(t, 3)}, owner)
+                    _notify_run(run_id)
+                await asyncio.to_thread(RUNS.append, run_id, {'type': 'node.exit', 'node': 'gateway', 'status': 'ok', 'ts': round(t, 3)}, owner)
+                await asyncio.to_thread(RUNS.append, run_id, {'type': 'node.exit', 'node': 'detector', 'status': 'ok', 'ts': round(t, 3)}, owner)
+                await asyncio.to_thread(RUNS.append, run_id, {'type': 'run.end', 'outcome': 'UNVALIDATED', 'summary': 'No window crossed the detection threshold (mean P(attack) < 0.5). No incident was raised and no action was taken.', 'ts': round(t, 3)}, owner)
                 return
             if req.source_mode == 'live_lab':
                 target_claimed = await asyncio.to_thread(RUNS.claim_target, run_id, event.device_id, owner)
@@ -601,6 +641,17 @@ async def create_run(req: RunRequest, request: Request, idempotency_key: str | N
                 raise HTTPException(status_code=409, detail="Idempotency-Key was already used for a different request")
             return {"run_id": existing, "status": prior["status"], "created": False}
 
+    if req.pcap_file is not None or req.max_packets is not None:
+        if req.source_mode != 'capture_replay':
+            raise HTTPException(422, 'pcap_file and max_packets apply to source_mode=capture_replay only')
+        if req.pcap_file is None:
+            raise HTTPException(422, 'max_packets requires pcap_file')
+        try:
+            pcap_catalog.resolve(req.pcap_file)
+        except (ValueError, FileNotFoundError) as exc:
+            raise HTTPException(422, str(exc)) from None
+        if pcap_catalog.benign_path() is None:
+            raise HTTPException(422, f'Benign_test.pcap is required in {pcap_catalog.pcap_dir()} for the baseline windows')
     if req.source_mode == 'live_lab':
         if req.evaluation_profile != 'operational' or any(req.faults.values()):
             raise HTTPException(422, 'Evaluation ablations and fault injection cannot drive live lab actions')

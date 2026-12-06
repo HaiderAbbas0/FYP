@@ -85,6 +85,22 @@ ALLOWED_STATE_TRANSITIONS: dict[ControllerState | None, set[ControllerState]] = 
 }
 
 
+def trigger_window_stats(windows: list | None, event: Any, detector_payload: dict[str, Any] | None) -> dict[str, Any]:
+    """Flow statistics of the window that triggered detection.
+
+    Specialists must analyse the attack window. Taking the first window with
+    statistics hands them a benign baseline window whenever a replay starts with
+    benign lead-in traffic. Falls back to the detector evidence, then to any
+    window with statistics (fixture timelines carry stats on the trigger only).
+    """
+    trigger = next((w.stats for w in (windows or [])
+                    if getattr(w, "index", None) == getattr(event, "window_index", None) and w.stats), None)
+    return dict(trigger
+                or (detector_payload or {}).get("window_flow_statistics")
+                or next((w.stats for w in (windows or []) if w.stats), {})
+                or {})
+
+
 @dataclass
 class Faults:
     """Injectable failures, used by the simulation UI and the eval harness."""
@@ -308,6 +324,11 @@ class Planner:
         log.commit(ControllerState.CAPTURED)
         yield ev(type="state", state=ControllerState.CAPTURED)
         yield ev(type="node.enter", node="gateway", label="Reading capture windows")
+        ingest = (detector_payload or {}).get("ingest") if isinstance(detector_payload, dict) else None
+        if ingest:
+            # Real capture chosen on the Simulation page: report what was read and
+            # how it was preprocessed before any window is scored.
+            yield ev(type="artifact", node="gateway", title="Capture ingest & preprocessing", payload=ingest)
         yield ev(type="node.enter", node="detector", label="Scoring flows")
 
         async def cancellation_events(summary: str, rollback: dict[str, Any] | None = None,
@@ -502,7 +523,7 @@ class Planner:
 
             # stall the first selected worker, whichever it is
             stall = {specialists[0]} if self.faults.sub_agent_timeout else set()
-            window_stats = next((w.stats for w in (windows or []) if w.stats), {}) or (detector_payload or {}).get('window_flow_statistics', {})
+            window_stats = trigger_window_stats(windows, event, detector_payload)
             window_stats = {**window_stats, '_history_snapshot': [c.model_dump(mode='json') for c in self.memory.cases
                             if not is_live or c.source_mode == 'live_lab']}
             results = await run_specialists(

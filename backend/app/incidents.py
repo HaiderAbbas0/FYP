@@ -22,6 +22,7 @@ from .detector import (
     detector_mode,
     get_detector,
 )
+from .pcap_catalog import resolve as resolve_pcap
 from .schemas import DetectorEvent
 
 
@@ -156,26 +157,69 @@ def scenario(key: str) -> Scenario:
     return SCENARIOS.get(key, SCENARIOS["medium"])
 
 
-def replay_scenario(key: str, max_packets: int | None = None) -> tuple[list[WindowResult], WindowResult | None]:
-    """Score the scenario's PCAP capture and return windows plus the triggering window."""
+#: benign lead-in windows before the selected attack capture starts
+BENIGN_LEAD_WINDOWS = 2
+ATTACK_WINDOWS = 6
+
+
+def replay_scenario(
+    key: str,
+    max_packets: int | None = None,
+    pcap_file: str | None = None,
+    trace: dict[str, Any] | None = None,
+) -> tuple[list[WindowResult], WindowResult | None]:
+    """Score a PCAP capture and return windows plus the triggering window.
+
+    With ``pcap_file`` the user-selected capture from the test folder is replayed
+    unmixed (attack_ratio 1.0, real packets only) after benign lead-in windows
+    from Benign_test.pcap; ``max_packets`` sets how many of its packets are read.
+    """
     scn = scenario(key)
-    pcap_path = PCAP_TEST_DIR / scn.pcap_file if scn.pcap_file else None
-    if pcap_path is None or not pcap_path.exists():
-        raise ValueError(f"no PCAP capture configured for scenario '{key}' (expected {scn.pcap_file})")
-    window_results = get_detector().replay_capture_profile(
-        pcap_path, scn.profile, max_packets=max_packets
-    )
+    if pcap_file:
+        pcap_path = resolve_pcap(pcap_file)
+        budget = int(max_packets or 3000)
+        profile = ReplayProfile(
+            attack_ratio=1.0,
+            seed=scn.profile.seed,
+            window_seconds=scn.profile.window_seconds,
+            rows_per_window=max(50, budget // ATTACK_WINDOWS),
+            windows=BENIGN_LEAD_WINDOWS + ATTACK_WINDOWS,
+            attack_start=BENIGN_LEAD_WINDOWS,
+        )
+        window_results = get_detector().replay_capture_profile(
+            pcap_path, profile, max_packets=budget, trace=trace
+        )
+    else:
+        pcap_path = PCAP_TEST_DIR / scn.pcap_file if scn.pcap_file else None
+        if pcap_path is None or not pcap_path.exists():
+            raise ValueError(f"no PCAP capture configured for scenario '{key}' (expected {scn.pcap_file})")
+        window_results = get_detector().replay_capture_profile(
+            pcap_path, scn.profile, max_packets=max_packets, trace=trace
+        )
     trigger = next((w for w in window_results if w.is_detection), None)
     return window_results, trigger
 
 
-def build_event(key: str, trigger: WindowResult) -> DetectorEvent:
-    """Turn the triggering window into the structured incident object."""
+def build_event(
+    key: str,
+    trigger: WindowResult,
+    src_ip: str | None = None,
+    dst_ip: str | None = None,
+    packets_per_sec: float | None = None,
+) -> DetectorEvent:
+    """Turn the triggering window into the structured incident object.
+
+    ``src_ip``/``dst_ip`` carry the addresses observed in a real capture (top
+    attacking source and victim). Without them the testbed registry values are used.
+    """
     scn = scenario(key)
     dev = DEVICES[scn.device_id]
+    src_ip = src_ip or scn.src_ip
+    dst_ip = dst_ip or dev.ip
 
     confidence = trigger.p_mean
-    packets_per_sec = trigger.rows / max(scn.profile.window_seconds, 1e-6)
+    if packets_per_sec is None:
+        packets_per_sec = trigger.rows / max(scn.profile.window_seconds, 1e-6)
 
     hierarchy = getattr(trigger, "hierarchy", None)
     if hierarchy:
@@ -192,8 +236,8 @@ def build_event(key: str, trigger: WindowResult) -> DetectorEvent:
             device_id=dev.device_id,
             device_type=dev.device_type,
             device_criticality=dev.criticality,  # type: ignore[arg-type]
-            src_ip=scn.src_ip,
-            dst_ip=dev.ip,
+            src_ip=src_ip,
+            dst_ip=dst_ip,
             packets_per_sec=round(packets_per_sec, 1),
             connection_fanout=0,
             top_features=[f["feature"] for f in trigger.top_features],
@@ -212,8 +256,8 @@ def build_event(key: str, trigger: WindowResult) -> DetectorEvent:
         device_id=dev.device_id,
         device_type=dev.device_type,
         device_criticality=dev.criticality,  # type: ignore[arg-type]
-        src_ip=scn.src_ip,
-        dst_ip=dev.ip,
+        src_ip=src_ip,
+        dst_ip=dst_ip,
         packets_per_sec=round(packets_per_sec, 1),
         connection_fanout=0,
         top_features=[f["feature"] for f in trigger.top_features],

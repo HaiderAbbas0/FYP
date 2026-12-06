@@ -1,7 +1,7 @@
 """Detector capture pointers and legacy path constants.
 
-Points `ATTACK_CAPTURE` and `BENIGN_CAPTURE` at the active `data/pcap_test`
-PCAP captures while retaining `DETECTOR_DIR` pointing at the archived legacy
+Points `ATTACK_CAPTURE` and `BENIGN_CAPTURE` at captures in the active test PCAP
+folder (see `captures.py`) while retaining `DETECTOR_DIR` pointing at the archived legacy
 artifacts folder for metadata compatibility.
 """
 
@@ -11,10 +11,10 @@ from pathlib import Path
 
 _HERE = Path(__file__).resolve()
 _PROJECT_ROOT = _HERE.parents[2]  # agents/detector/agent.py -> FYP root
-PCAP_DIR = _PROJECT_ROOT / "data" / "pcap_test"
+from .captures import BENIGN_CAPTURE as _REGISTRY_BENIGN, PCAP_DIR  # single source of truth
 
 ATTACK_CAPTURE = PCAP_DIR / "TCP_IP-DoS-SYN_test.pcap"
-BENIGN_CAPTURE = PCAP_DIR / "Benign_test.pcap"
+BENIGN_CAPTURE = _REGISTRY_BENIGN
 DETECTOR_DIR = _HERE.parent / "artifacts" / "legacy"
 
 __all__ = ["ATTACK_CAPTURE", "BENIGN_CAPTURE", "DETECTOR_DIR", "PCAP_DIR"]

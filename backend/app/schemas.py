@@ -296,3 +296,9 @@ class RunRequest(BaseModel):
     evaluation_memory_snapshot: list[CaseRecord] | None = Field(default=None, max_length=1000)
     faults: dict[str, bool] = Field(default_factory=dict)
     speed: float = Field(default=1.0, gt=0, le=20)
+    #: capture_replay only: a capture file name from the test PCAP folder
+    #: (data/test). When set, this real capture replaces the scenario's default
+    #: one; the scenario still selects the target device role/criticality.
+    pcap_file: str | None = Field(default=None, min_length=1, max_length=200)
+    #: capture_replay only: attack packets to read and score from pcap_file.
+    max_packets: int | None = Field(default=None, ge=300, le=60000)

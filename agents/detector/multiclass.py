@@ -23,7 +23,7 @@ if str(_BACKEND) not in sys.path:
 
 from .captures import BENIGN_CAPTURE, SAMPLE_CAPTURES, VARIANT_CLASSES  # noqa: E402
 
-PCAP_DIR = _PROJECT_ROOT / "data" / "pcap_test"
+from .captures import PCAP_DIR  # single source of truth
 MODELS_DIR = _PROJECT_ROOT / "agents" / "Detector_Run_2" / "run_c53a51becb" / "models"
 BUNDLE_PATH = MODELS_DIR / "detector_bundle.joblib"
 DEFAULT_DETECTOR_MODE = "pcap"

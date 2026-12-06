@@ -15,14 +15,40 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
-try:  # optional convenience, not required
-    from dotenv import load_dotenv
-
-    load_dotenv()
-except Exception:  # pragma: no cover
-    pass
-
 BASE_DIR = Path(__file__).resolve().parent.parent
+
+
+def _load_env_file() -> str | None:
+    """Load backend/.env (or the nearest .env above it).
+
+    Windows editors and PowerShell's `echo ... > .env` often save the file as
+    UTF-16 or UTF-8 with a BOM; python-dotenv then silently reads no keys. The
+    encoding is detected from the first bytes so either form works. Values
+    already set in the environment are not overridden.
+    """
+    try:
+        from dotenv import find_dotenv, load_dotenv
+    except Exception:  # pragma: no cover - optional dependency
+        return None
+    candidate = BASE_DIR / ".env"
+    path = str(candidate) if candidate.is_file() else find_dotenv()
+    if not path:
+        return None
+    load_dotenv(path, encoding=env_file_encoding(Path(path)))
+    return path
+
+
+def env_file_encoding(path: Path) -> str:
+    """Encoding of a .env file from its byte-order mark (UTF-16 / UTF-8-BOM / UTF-8)."""
+    head = path.read_bytes()[:4]
+    if head[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return "utf-16"
+    if head[:3] == b"\xef\xbb\xbf":
+        return "utf-8-sig"
+    return "utf-8"
+
+
+ENV_FILE = _load_env_file()
 DATA_DIR = BASE_DIR / "data"
 
 # ---------------------------------------------------------------------------
@@ -41,7 +67,9 @@ DETECTOR_BUNDLE_PATH = DETECTOR_RUN_DIR / "models" / "detector_bundle.joblib"
 DETECTOR_MODELS_DIR = DETECTOR_RUN_DIR / "models"
 
 #: PCAP test captures used for replay / live detection
-PCAP_TEST_DIR = _PROJECT_ROOT / "data" / "pcap_test"
+from .pcap_catalog import pcap_dir as _pcap_dir
+
+PCAP_TEST_DIR = _pcap_dir()
 
 #: Detector mode: "pcap" (joblib bundle over PCAP files), "legacy", "multiclass", "fixture"
 DETECTOR_MODE = os.getenv("IDS_DETECTOR", "pcap")

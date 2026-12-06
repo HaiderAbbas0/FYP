@@ -33,3 +33,7 @@ backend/data/runs.sqlite3-wal
 **/__pycache__/
 *.py[cod]
 backend/.venv/
+
+# Test PCAPs are large and local-only (see data/test/README.md)
+data/test/*
+!data/test/README.md

@@ -40,7 +40,7 @@ async def log_analysis(event: DetectorEvent, stats: dict[str, Any]) -> Specialis
     rst_ratio = _ratio(stats, "rst_count")
 
     shape = classify(event)
-    finding = _connection_state_summary(shape, rst_ratio)
+    finding = _connection_state_summary(shape, rst_ratio, stats)
 
     return SpecialistResult(
         name="log",

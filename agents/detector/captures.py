@@ -1,4 +1,8 @@
-"""Capture registry and variant classes backed by PCAP files under `data/pcap_test`.
+"""Capture registry and variant classes backed by the test PCAP folder.
+
+The folder is resolved by `app.pcap_catalog.pcap_dir()`: `IDS_PCAP_DIR`, then
+`data/test`, then the older `data/pcap_test`, then the trimmed CI fixtures in
+`backend/tests/fixtures/pcap`.
 
 The joblib detector (`Detector_Run_2/run_c53a51becb/models/detector_bundle.joblib`)
 scores raw PCAP captures (not CSVs). Scenario routing lives in
@@ -10,11 +14,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
-_HERE = Path(__file__).resolve()
-_PROJECT_ROOT = _HERE.parents[2]  # agents/detector/captures.py -> FYP root
-PCAP_DIR = _PROJECT_ROOT / "data" / "pcap_test"
+from app.pcap_catalog import pcap_dir as _pcap_dir
 
-# Every PCAP capture under data/pcap_test, keyed by scenario-friendly names.
+PCAP_DIR = _pcap_dir()
+
+# Every PCAP capture in the test folder, keyed by scenario-friendly names.
 ATTACK_CAPTURES = {
     "tcp-dos": PCAP_DIR / "TCP_IP-DoS-SYN_test.pcap",
     "tcp-ddos-syn": PCAP_DIR / "TCP_IP-DDoS-SYN_test.pcap",
@@ -59,7 +63,7 @@ SAMPLE_CAPTURES = {
 
 
 def capture_for(key: str) -> Path:
-    """Resolve a capture key to a path under data/pcap_test."""
+    """Resolve a capture key to a path in the test PCAP folder."""
     if key == "benign":
         return BENIGN_CAPTURE
     return ATTACK_CAPTURES[key]

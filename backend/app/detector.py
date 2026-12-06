@@ -13,6 +13,7 @@ import json
 import os
 import random
 import sys
+import time
 import types as _types
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -91,8 +92,13 @@ DETECTOR_RUN_DIR = _PROJECT_ROOT / "agents" / "Detector_Run_2" / "run_c53a51becb
 DETECTOR_MODELS_DIR = DETECTOR_RUN_DIR / "models"
 DETECTOR_BUNDLE_PATH = DETECTOR_MODELS_DIR / "detector_bundle.joblib"
 DETECTOR_PIPELINE_PATH = DETECTOR_MODELS_DIR / "detector_model.pipeline.joblib"
-PCAP_TEST_DIR = _PROJECT_ROOT / "data" / "pcap_test"
-BENIGN_PCAP_PATH = PCAP_TEST_DIR / "Benign_test.pcap"
+from .pcap_catalog import benign_path as _benign_path, pcap_dir as _pcap_dir  # noqa: E402
+
+# Test captures live in <repo>/data/test (override: IDS_PCAP_DIR). Resolved at
+# import for backwards compatibility; runtime lookups call _pcap_dir() so files
+# added while the server runs are picked up.
+PCAP_TEST_DIR = _pcap_dir()
+BENIGN_PCAP_PATH = _benign_path() or (PCAP_TEST_DIR / "Benign_test.pcap")
 
 MODEL_CARD_PATH = DETECTOR_MODELS_DIR / "model_card.json"
 FEATURE_SCHEMA_PATH = DETECTOR_MODELS_DIR / "feature_schema.json"
@@ -324,7 +330,7 @@ class PCAPDetector:
         card.update({
             "bundle_path": str(self.bundle_path),
             "models_dir": str(DETECTOR_MODELS_DIR),
-            "pcap_test_dir": str(PCAP_TEST_DIR),
+            "pcap_test_dir": str(_pcap_dir()),
             "loaded": loaded,
             "active_in_runtime": loaded and detector_mode() != "legacy",
             "detector_mode": detector_mode(),
@@ -342,7 +348,7 @@ class PCAPDetector:
             "top_features": list(top_feats),
             "top_importances": [{"feature": f} for f in top_feats],
             "test_roc_auc": round(float(test_roc_auc), 4) if test_roc_auc is not None else None,
-            "dataset": "CICIoMT2024 PCAPs (data/pcap_test)",
+            "dataset": "CICIoMT2024 PCAPs (data/test)",
             "feature_schema_version": schema_version,
             "runtime_version": runtime_version,
             "note": (
@@ -357,16 +363,48 @@ class PCAPDetector:
         self,
         records: list[tuple[float, int, bytes]],
         linktype: int,
+        trace: dict[str, Any] | None = None,
     ) -> tuple[Any, Any, np.ndarray]:
-        """Decode raw packet records, extract 69 causal features, and run calibrated joblib model."""
+        """Decode raw packet records, extract 69 causal features, and run calibrated joblib model.
+
+        When ``trace`` is given it receives the measured cost of every stage so the
+        dashboard can show the real preprocessing pipeline step by step.
+        """
         bundle = self._load_bundle()
+        t0 = time.perf_counter()
         raw = _rt.decode_records(records, linktype)
+        t1 = time.perf_counter()
         fz = _rt.StreamFeaturizer(bundle["context_n"], bundle.get("long_context_n", _rt.DEFAULT_LONG_CONTEXT_N))
         feats, wins, _warm = fz.transform(raw)
+        t2 = time.perf_counter()
         X = wins if bundle["model_kind"] == "sequence" else feats
         P = np.asarray(bundle["predictor"].predict_proba(X), dtype=np.float64)
-        if bundle.get("calibrator") is not None:
+        t3 = time.perf_counter()
+        calibrated = bundle.get("calibrator") is not None
+        if calibrated:
             P = np.asarray(bundle["calibrator"].predict_proba(P), dtype=np.float64)
+        t4 = time.perf_counter()
+        if trace is not None:
+            n = len(raw)
+            trace.update({
+                "packets": int(n),
+                "bytes": int(sum(r[1] for r in records)),
+                "linktype": int(linktype) if linktype is not None else None,
+                "malformed_packets": int(raw["malformed"].sum()) if n else 0,
+                "decode_ms": round((t1 - t0) * 1000, 2),
+                "featurize_ms": round((t2 - t1) * 1000, 2),
+                "inference_ms": round((t3 - t2) * 1000, 2),
+                "calibration_ms": round((t4 - t3) * 1000, 2),
+                "feature_count": int(getattr(feats, "shape", (0, 0))[1]),
+                "model_feature_count": len(bundle.get("features") or []) or None,
+                "context_packets": int(bundle["context_n"]),
+                "long_context_packets": int(bundle.get("long_context_n", _rt.DEFAULT_LONG_CONTEXT_N)),
+                "model_kind": str(bundle["model_kind"]),
+                "model": str(bundle.get("model_name", "decision_tree")),
+                "calibrated": calibrated,
+                "classes": list(bundle["classes"]),
+                "packets_per_sec_scored": round(n / max(t4 - t0, 1e-9), 1) if n else 0.0,
+            })
         return raw, feats, P
 
     def _read_pcap_records(self, pcap_path: Path, max_packets: int) -> tuple[list[tuple[float, int, bytes]], int]:
@@ -380,9 +418,12 @@ class PCAPDetector:
 
     def _benign_prefix(self, n_packets: int):
         if n_packets not in self._benign_cache:
-            if not BENIGN_PCAP_PATH.exists():
-                raise FileNotFoundError(f"benign PCAP not found: {BENIGN_PCAP_PATH}")
-            recs, linktype = self._read_pcap_records(BENIGN_PCAP_PATH, max(n_packets, 1000))
+            benign = _benign_path()
+            if benign is None:
+                raise FileNotFoundError(
+                    f"benign PCAP not found: put Benign_test.pcap in {_pcap_dir()} for the baseline windows"
+                )
+            recs, linktype = self._read_pcap_records(benign, max(n_packets, 1000))
             raw, feats, P = self._score_records_with_bundle(recs, linktype)
             self._benign_cache[n_packets] = (raw, feats, P, recs, linktype)
         return self._benign_cache[n_packets]
@@ -464,6 +505,9 @@ class PCAPDetector:
             }
 
         hierarchy = {
+            "variant_counts": {
+                classes[i]: int(c) for i, c in sorted(enumerate(counts), key=lambda kv: -kv[1]) if c > 0
+            },
             "attack_variant": chosen_variant,
             "attack_subtype": subtype,
             "attack_family": family,
@@ -529,8 +573,13 @@ class PCAPDetector:
         attack_pcap: Path | str,
         profile: ReplayProfile,
         max_packets: int | None = None,
+        trace: dict[str, Any] | None = None,
     ) -> list[WindowResult]:
-        """Replay a scenario timeline: benign baseline windows followed by attack windows."""
+        """Replay a scenario timeline: benign baseline windows followed by attack windows.
+
+        ``trace`` (optional) receives the measured ingest/preprocessing/inference
+        cost of the attack capture plus the window plan.
+        """
         path = Path(attack_pcap)
         if not path.exists():
             raise FileNotFoundError(f"PCAP capture not found: {path}")
@@ -544,8 +593,28 @@ class PCAPDetector:
         base_stats, base_feats = _baseline_summary(_extract_packet_telemetry(b_raw, b_feats), b_feats)
 
         attack_cap = max_packets if max_packets is not None else n_attack_win * per_win
+        t_read = time.perf_counter()
         a_recs, a_link = self._read_pcap_records(path, max(per_win, attack_cap))
-        a_raw, a_feats, a_P = self._score_records_with_bundle(a_recs, a_link)
+        read_ms = (time.perf_counter() - t_read) * 1000
+        score_trace: dict[str, Any] = {}
+        a_raw, a_feats, a_P = self._score_records_with_bundle(a_recs, a_link, trace=score_trace)
+        if trace is not None:
+            benign = _benign_path()
+            trace.update({
+                "capture_file": path.name,
+                "capture_size_bytes": path.stat().st_size,
+                "read_ms": round(read_ms, 2),
+                **score_trace,
+                "window_plan": {
+                    "benign_windows": n_benign_win,
+                    "attack_windows": n_attack_win,
+                    "packets_per_window": per_win,
+                    "window_seconds": profile.window_seconds,
+                    "attack_ratio": profile.attack_ratio,
+                    "benign_source": benign.name if benign else None,
+                    "benign_packets_scored": int(len(b_P)),
+                },
+            })
 
         windows: list[WindowResult] = []
         t_offset = 0.0

@@ -38,6 +38,6 @@ async def device_context(event: DetectorEvent, stats: dict[str, Any]) -> Special
         summary=(
             f"{event.device_id} is life-critical; isolation is not a permitted action for this class."
             if life_critical
-            else f"{event.device_id} is non-critical; the full bounded action set is available."
+            else f"{event.device_id} ({event.device_criticality} criticality) is not life-critical; the full bounded action set is available."
         ),
     )

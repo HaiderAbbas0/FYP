@@ -142,7 +142,26 @@ def _traffic_summary(shape: str, rate_r: float | None, size_r: float | None) -> 
     )
 
 
-def _connection_state_summary(shape: str, rst_ratio: float | None) -> str:
+def _new_flag_activity(stats: dict[str, Any] | None) -> dict[str, float]:
+    """TCP flag counters that are present in the window but absent from the baseline.
+
+    A ratio against a zero baseline cannot be computed (it is reported as None),
+    which must not be read as "normal": any activity where the benign baseline
+    has none is new behaviour.
+    """
+    out: dict[str, float] = {}
+    for col in ("syn_count", "rst_count", "fin_count"):
+        entry = (stats or {}).get(col) or {}
+        mean, base = entry.get("mean"), entry.get("baseline_mean")
+        try:
+            if mean is not None and base is not None and float(base) <= 1e-6 and float(mean) >= 0.01:
+                out[col.split("_")[0].upper()] = float(mean)
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def _connection_state_summary(shape: str, rst_ratio: float | None, stats: dict[str, Any] | None = None) -> str:
     """Report what the TCP counters can and cannot say about this attack.
 
     Connection flags are meaningful for connection-state attacks. For a session
@@ -170,5 +189,11 @@ def _connection_state_summary(shape: str, rst_ratio: float | None) -> str:
         )
     if rst_ratio is not None and rst_ratio > 1.5:
         return f"Connection resets are at {rst_ratio:.2f}x the benign baseline, consistent with mass connection teardown."
+    new_flags = _new_flag_activity(stats)
+    if new_flags:
+        listed = ", ".join(f"{flag} in {share * 100:.1f}%" for flag, share in new_flags.items())
+        tail = (" - abnormal connection churn, consistent with a connection-state flood."
+                if shape == FAMILY_CONNECTION else " - connection churn the benign baseline does not show.")
+        return f"TCP flags appear where the benign baseline has none: {listed} of packets in the attack window{tail}"
     return "Connection-state counters are within normal range for this device."
 
