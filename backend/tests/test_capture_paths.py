@@ -1,7 +1,10 @@
 """Every PCAP capture path the runtime resolves must exist on disk.
 
 Regression guard ensuring `agents/detector/captures.py`, `agents/detector/agent.py`,
-and `backend/app/incidents.py` resolve to valid `.pcap` files under `data/pcap_test/`.
+and `backend/app/incidents.py` resolve to valid `.pcap` files in the test PCAP folder.
+
+The full captures are not committed, so these tests skip on a fresh checkout and run
+wherever the captures (or the trimmed CI fixtures) are present - see tests/_captures.py.
 
 Run from `backend/` with `.venv/Scripts/python -m unittest discover -s tests`.
 """
@@ -12,12 +15,19 @@ from unittest.mock import patch
 from agents.detector import captures as caps
 from agents.detector.agent import ATTACK_CAPTURE, BENIGN_CAPTURE
 
+try:  # `unittest discover -s tests` puts tests/ on sys.path; `-m unittest tests.x` does not
+    from _captures import requires_any_capture, requires_captures
+except ImportError:  # pragma: no cover
+    from tests._captures import requires_any_capture, requires_captures
+
 
 class CapturePathTests(unittest.TestCase):
+    @requires_any_capture()
     def test_detector_captures_exist(self):
         self.assertTrue(BENIGN_CAPTURE.exists(), f"missing benign capture: {BENIGN_CAPTURE}")
         self.assertTrue(ATTACK_CAPTURE.exists(), f"missing attack capture: {ATTACK_CAPTURE}")
 
+    @requires_any_capture()
     def test_every_registered_attack_capture_exists(self):
         for key, path in caps.ATTACK_CAPTURES.items():
             with self.subTest(capture=key):
@@ -35,6 +45,7 @@ class CapturePathTests(unittest.TestCase):
         ]
         self.assertEqual(stale, [], f"stale data/detector path(s): {stale}")
 
+    @requires_any_capture()
     def test_multiclass_sample_captures_exist(self):
         from agents.detector.multiclass import SAMPLE_CAPTURES
 
@@ -43,6 +54,7 @@ class CapturePathTests(unittest.TestCase):
                 self.assertTrue(path.exists(), f"SAMPLE_CAPTURES[{key!r}] -> {path}")
 
 
+@requires_captures("benign", "tcp-dos-tcp", "tcp-ddos-tcp")
 class PcapReplayTests(unittest.TestCase):
     """PCAP scenario replay must produce scored windows and a triggering incident."""
 

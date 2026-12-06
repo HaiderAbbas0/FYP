@@ -12,6 +12,11 @@ import numpy as np
 import pandas as pd
 
 from agents.detector.captures import ATTACK_CAPTURES, BENIGN_CAPTURE
+
+try:  # `unittest discover -s tests` puts tests/ on sys.path; `-m unittest tests.x` does not
+    from _captures import requires_captures
+except ImportError:  # pragma: no cover
+    from tests._captures import requires_captures
 from agents.detector.multiclass import (
     BUNDLE_PATH,
     CIC_COLUMNS,
@@ -187,6 +192,7 @@ class HttpRouteTests(unittest.TestCase):
         for key in ("min_support", "min_recall", "min_precision"):
             self.assertIn(key, standard)
 
+    @requires_captures("benign")
     def test_multiclass_sample_scores_benign_pcap(self):
         response = self.client.get("/api/detector/multiclass/sample?capture=benign&rows=16", headers=self.headers)
         self.assertEqual(response.status_code, 200, response.text)
@@ -225,6 +231,7 @@ class DetectorModeTests(unittest.TestCase):
             self.assertIn("detector_model.pipeline.joblib", multi["model_artifacts"])
             self.assertNotEqual(multi["model_artifacts"]["detector_bundle.joblib"], "missing")
 
+    @requires_captures("benign", "tcp-dos-tcp")
     def test_capture_replay_keeps_unknown_source_cardinality(self):
         if not BUNDLE_PATH.exists():
             self.skipTest("PCAP bundle is not in the workspace")

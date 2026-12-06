@@ -71,6 +71,18 @@ def run_harness_offprocess() -> dict:
     )
 
 
+try:  # `unittest discover -s tests` puts tests/ on sys.path; `-m unittest tests.x` does not
+    from _captures import requires_captures
+except ImportError:  # pragma: no cover
+    from tests._captures import requires_captures
+
+# The harness replays every scenario's real capture (benign + the five scenario
+# attacks). Without those files it can only report "error", so the harness tests
+# run wherever the captures exist and are skipped on a capture-less checkout.
+_SCENARIO_CAPTURES = ("benign", "tcp-dos-tcp", "tcp-ddos-tcp", "mqtt-dos-connect", "mqtt-dos-publish")
+
+
+@requires_captures(*_SCENARIO_CAPTURES)
 class HarnessRunsTests(unittest.TestCase):
     """Every scenario must actually be evaluated, not skipped quietly."""
 
@@ -132,6 +144,7 @@ class HarnessRunsTests(unittest.TestCase):
         )
 
 
+@requires_captures(*_SCENARIO_CAPTURES)
 class HarnessDetectsFailureTests(unittest.TestCase):
     """Negative control: the harness must fail on a deliberately broken system."""
 
